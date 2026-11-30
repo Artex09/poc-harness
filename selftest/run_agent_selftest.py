@@ -44,8 +44,12 @@ SCRIPT = [
               "ownership_marker": "victimB@example.com", "attacker_label": "A", "victim_label": "B"}},
     {"thought": "test the search parameter for reflected XSS", "action": "check_reflected_xss",
      "args": {"url_template": BASE + "/search?q={payload}", "session_label": "anon"}},
-    {"thought": "goal met; both issues confirmed", "action": "finish",
-     "args": {"summary": "Confirmed IDOR on /v1/orders and reflected XSS on /search."}},
+    {"thought": "marker-free IDOR via response diffing on the authed endpoint", "action": "check_idor_semantic",
+     "args": {"url": BASE + "/v2/orders/1002", "attacker_label": "A", "victim_label": "B"}},
+    {"thought": "test for blind SSRF via out-of-band callback", "action": "check_blind_oast",
+     "args": {"url_template": BASE + "/fetch?url={oast}", "wait": 8}},
+    {"thought": "goal met; issues confirmed", "action": "finish",
+     "args": {"summary": "Confirmed IDOR (/v1 public, /v2 per-user), reflected XSS, and blind SSRF."}},
 ]
 
 
@@ -89,9 +93,18 @@ def main():
                            "success_status": [200]},
         }
 
-        orch = Orchestrator(cfg, target_profile=profile,
-                            scripted=None if real else SCRIPT)
-        result = orch.run()
+        scripted = None if real else SCRIPT
+        if "--tui" in sys.argv:
+            from agent.dashboard import Dashboard, RICH_AVAILABLE
+            if RICH_AVAILABLE:
+                dash = Dashboard(cfg)
+                with dash.live():
+                    result = Orchestrator(cfg, target_profile=profile,
+                                          scripted=scripted, observer=dash.handle).run()
+            else:
+                result = Orchestrator(cfg, target_profile=profile, scripted=scripted).run()
+        else:
+            result = Orchestrator(cfg, target_profile=profile, scripted=scripted).run()
     finally:
         server.shutdown()
 

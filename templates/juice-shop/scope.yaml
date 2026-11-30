@@ -1,0 +1,24 @@
+# OWASP Juice Shop — intentionally vulnerable app you run YOURSELF for practice.
+#   docker run --rm -p 3000:3000 bkimminich/juice-shop
+# Localhost only. This is a safe, legal place to learn the agent.
+program: "OWASP Juice Shop (LOCAL training target)"
+policy_url: "https://owasp.org/www-project-juice-shop/"
+authorization: >
+  Self-hosted, intentionally-vulnerable training app on your own machine.
+  Testing your own localhost instance only.
+
+in_scope_hosts:
+  - "127.0.0.1"
+  - "localhost"
+
+out_of_scope_hosts: []
+
+rules:
+  max_requests_per_second: 20      # your own box — still be tidy
+  destructive_allowed: false
+
+test_accounts:
+  - id: "A"
+    note: "attacker account"
+  - id: "B"
+    note: "victim account — owns the basket/object you'll prove access to"

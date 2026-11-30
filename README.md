@@ -1,100 +1,132 @@
-# poc-harness — from "here are the steps" to "here is the proof"
+# poc-harness — the polite AI bug-bounty hunter 🕵️
 
-A small framework that lets an AI (or you) **actually run** a proof-of-concept
-against an **authorized, in-scope** bug-bounty target, capture the evidence, and
-emit a submission-ready report — instead of just describing steps.
+**An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — engineered to not get you banned.**
 
-## Why this exists
-Programs pay for **reproducible proof**, not theory. A report that says "this
-*might* be IDOR" gets closed as Informational. A report that shows account A
-reading account B's object, with the raw request/response, gets triaged and paid.
+Most "AI hacking" tools are noisy scanners that hammer production, hallucinate
+findings, and get your HackerOne/Bugcrowd account suspended. poc-harness is the
+opposite: a scope-locked, read-only, rate-limited agent that proves a vulnerability
+the way a triager wants to see it — with the raw request/response — and stops.
 
-## The rules that keep you safe (and paid, not banned)
-1. **One `scope.yaml` per program.** Fill it from the program's policy page.
-   Every request is checked against it *before it leaves your machine*. Off-scope
-   host → hard block. This is the whole ballgame — never disable it.
-2. **Non-destructive by default.** DELETE/PUT/PATCH are blocked. You prove impact
-   read-only. Never mass-create/modify/delete records to "demonstrate" a bug.
-3. **Use accounts you own.** Prove cross-account bugs with *your own* A and B
-   accounts. Never pull a real user's PII as your proof — reading one of your own
-   test objects is proof enough for triage.
-4. **Be a polite guest.** Rate limit is on. No scanners hammering prod. One clean
-   request that proves the bug beats a thousand noisy ones.
-5. **Stay in the lane.** Confirm the bug, capture it, stop. Don't pivot deeper,
-   don't chain into infra you weren't invited to, don't exfiltrate. Impact is
-   *demonstrated*, not *maximized*.
-6. **Redact.** Evidence auto-redacts your Cookie/Authorization so you never paste
-   a live session token into a report.
-
-## Workflow
-1. `cp scope.yaml` and fill it for your program (in/out-of-scope hosts).
-2. Copy `run_example.py` per finding. Paste your **test-account** session values
-   (from Burp or Firefox devtools) and the object/URL under test.
-3. Run it. Check the printed verdict.
-4. `python report.py evidence` → `evidence/report.md` to paste into the platform.
-
-## What's included
-- `harness.py`    — ScopeGuard + GuardedSession + evidence capture. `python harness.py` self-tests the gate.
-- `checks/idor.py`           — cross-account object read (BOLA/IDOR).
-- `checks/access_control.py` — endpoint that leaks to low-priv/anon.
-- `checks/reflected_xss.py`  — proves unencoded reflection + context, no live payload spray.
-- `report.py`     — evidence + verdicts → Markdown.
-- `agent/`        — the autonomous orchestration layer (LLM core, state/memory, governance, tool registry, loop).
-- `recon/`        — scope-bound attack-surface crawler (pages, forms, params).
-- `identity/`     — temp-email (mail.tm) + multi-account session manager.
-- `selftest/`     — a planted-vuln loopback target; `run_selftest.py` (checks) and `run_agent_selftest.py` (full agent) prove it offline.
-
-## Verify it works right now (no live target, fully offline)
+```text
+┌───────────────────────────── AUTONOMOUS PENTEST AGENT ─────────────────────────────┐
+│ poc-harness agent   program: MockShop   brain: ollama/qwen35-9b-256k                │
+│ goal: map the surface and safely confirm access-control + injection issues          │
+│                                                                                     │
+│   Plan  →  ScopeCheck  →  Act  →  Verdict                                            │
+│ ┌──────┬──────────────────────┬─────────┬────────────┬────────────────────────────┐ │
+│ │    # │ action               │ scope   │ verdict    │ thought                    │ │
+│ │    1 │ recon_crawl          │ allow   │ ok         │ map the surface            │ │
+│ │    5 │ check_idor           │ allow   │ CONFIRMED  │ cross-account object read  │ │
+│ │    7 │ check_idor_semantic  │ allow   │ CONFIRMED  │ marker-free IDOR via diff  │ │
+│ │    8 │ check_blind_oast     │ allow   │ CONFIRMED  │ blind SSRF via callback    │ │
+│ └──────┴──────────────────────┴─────────┴────────────┴────────────────────────────┘ │
+│ pages 4  endpoints 1  identities 3  findings 4 (confirmed 4)                         │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
-python selftest/mock_target.py &      # deliberately vulnerable, 127.0.0.1 only
-python selftest/run_selftest.py       # exploits + confirms IDOR and XSS
-python report.py selftest/evidence    # writes selftest/evidence/report.md
-```
+*Record your own GIF in one command — see [`docs/DEMO.md`](docs/DEMO.md): `python selftest/run_agent_selftest.py --tui`.*
 
-## The autonomous agent (`agent/`)
-The checks above are the hands. `agent/` is the head: an LLM-driven loop that
-maps a target, creates the test accounts it needs, picks which checks to run
-where, confirms findings, and writes the report — all **inside the same Scope
-Guard**. It follows the black-box, modular, tool-agnostic, stateful,
-human-in-the-loop, evidence-based design.
+## Why this one won't get you banned
+Bug hunters are rightly terrified of automated tools torching their reputation.
+Every design decision here is anti-ban:
 
-```
-plan (LLM picks a tool) -> authorize (governance / you) -> act (through ScopeGuard)
-   -> observe -> record (SQLite state + audit log) -> repeat until finish/budget
-```
+1. **One `scope.yaml` per program.** Every request is checked against it *before it
+   leaves your machine*. Off-scope host → hard block. It is physically unable to
+   wander off-target. This is the whole ballgame.
+2. **Read-only by default.** `DELETE/PUT/PATCH` are blocked. Impact is *demonstrated*,
+   not *maximized*. No mass create/modify/delete to "prove" a bug.
+3. **Polite rate limiting.** One clean request that proves the bug beats a thousand
+   noisy ones. No scanner storm against prod.
+4. **Automatic token redaction.** Your `Cookie`/`Authorization` never land in a report.
+5. **Human-in-the-loop.** Sensitive actions (account creation, payload sends) ask first,
+   unless you opt into full-auto.
+6. **Evidence-based.** Nothing is a "finding" until a check *confirms* it. No hallucinated CVEs.
 
-Pieces: `agent/llm.py` (Ollama / Claude / OpenAI / scripted — swappable brain),
-`agent/state.py` (SQLite memory), `agent/governance.py` (permission manager +
-approval prompt), `agent/tools.py` (the actions it may take), `agent/orchestrator.py`
-(the loop). Tools today: `recon_crawl`, `list_surface`, `create_identity`,
-`check_idor`, `check_access_control`, `check_reflected_xss`, `record_note`, `finish`.
+## What it does
+- **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.
+- **Creates** the test accounts it needs (disposable email via mail.tm, multi-identity).
+- **Reasons** with an LLM — local **Ollama** (free, default), **Claude**, or **OpenAI** — to pick what to test where.
+- **Confirms** bugs read-only: IDOR/BOLA, broken access control, reflected XSS, **blind SSRF/XSS (OAST)**.
+- **Writes** a submission-ready Markdown report with the raw evidence.
 
-### Prove the whole agent offline (no live target, no API key, no model)
+## 30-second start (fully offline — no target, no API key, no model)
+```bash
+python selftest/run_agent_selftest.py          # scripted brain drives the real loop end-to-end
+python selftest/run_agent_selftest.py --tui    # ...with the live dashboard
+python selftest/run_features_selftest.py       # proves diffing / semantic-IDOR / OAST / handoff
 ```
-python selftest/run_agent_selftest.py          # ScriptedLLM drives the real loop end-to-end
-python selftest/run_agent_selftest.py --real    # same safe mock, driven by your local Ollama brain
-```
+It spins up a deliberately-vulnerable loopback app, then the agent recons it, makes
+two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
+and writes `selftest/agent_evidence/report.md`.
 
-### Run it for real (authorized target only)
-```
-cp agent.yaml.example agent.yaml                # pick brain, limits, autonomy
-cp target_profile.example.json profile.json     # register/login flow hints (optional)
-# edit scope.yaml for the program FIRST — nothing runs outside it
+## Run it for real (authorized targets only)
+```bash
+cp agent.yaml.example agent.yaml     # choose brain, limits, autonomy
+# edit scope.yaml for YOUR program FIRST — nothing runs outside it
 python run_agent.py --config agent.yaml --profile profile.json
-#   add --yes for full-auto; omit it to approve sensitive actions yourself
+#   --yes       full-auto (skip approvals)
+#   --tui       live dashboard
+#   --provider claude --model claude-opus-5   # stronger brain (set ANTHROPIC_API_KEY)
 ```
-Default brain is your local Ollama (`qwen35-9b-256k`, free). Swap to Claude with
-`--provider claude --model claude-opus-5` and `ANTHROPIC_API_KEY` set.
+Or try a legal practice target right now — see [`templates/`](templates/) (OWASP Juice Shop, DVWA).
 
-> The agent cannot test anything `scope.yaml` doesn't authorize. Autonomy changes
-> *what it decides*, never *what it's allowed to touch*.
+> The agent **cannot test anything `scope.yaml` doesn't authorize.** Autonomy changes
+> what it *decides*, never what it's *allowed to touch*.
 
-## Adding a new bug class
-Each check is ~40 lines: take guarded session(s) + a `target` dict, send the
-minimal request(s), decide confirmed/not, call `record_verdict(...)`. Copy
-`checks/access_control.py` as your template. Good next ones: SSRF (via a callback
-listener you control), open redirect, CSRF, auth/JWT flaws, SQLi (error/boolean,
-read-only).
+## Headline features
+| Feature | What it buys you |
+|---|---|
+| **Differential Response Engine** (`agent/diffing.py`) | Marker-free IDOR proof: strips timestamps/tokens/nonces before comparing A's response to B's, so dynamic noise doesn't cause false positives. Also tells a real per-user IDOR apart from merely-public data. |
+| **Hybrid Browser → API handoff** (`recon/browser.py`) | Playwright logs into JS/SPA apps, then hands the cookies/JWT to the fast `GuardedSession`. SPA support without the speed tax. (Optional dep.) |
+| **Out-of-Band (OAST) listener** (`oast/`) | Catches blind SSRF/XSS via a local callback canary. Honest about reachability: set `public_base` to a tunnel for external targets. |
+| **Live TUI dashboard** (`agent/dashboard.py`) | The `Plan → ScopeCheck → Act → Verdict` loop, live, powered by `rich`. |
+| **Local-first brain** | Runs on your own Ollama for free; swap to Claude/OpenAI with one flag. |
 
-**One boundary this tool enforces and you should too:** it only ever talks to
-hosts a program has authorized you to test. Keep it that way.
+## How the agent works
+```
+plan (LLM picks a tool) → authorize (governance / you) → act (through ScopeGuard)
+   → observe → record (SQLite state + audit log) → repeat until finish/budget
+```
+All capability lives in `agent/tools.py`; all judgment in the LLM; all safety in
+`agent/governance.py` + `harness.ScopeGuard`. Tools today: `recon_crawl`, `list_surface`,
+`create_identity`, `browser_handoff`, `check_idor`, `check_idor_semantic`,
+`check_access_control`, `check_reflected_xss`, `check_blind_oast`, `record_note`, `finish`.
+
+## Add a new bug class in ~40 lines  ⭐ (PRs welcome)
+A check is just a function that takes guarded session(s) + a `target`, sends the
+minimal request(s), decides confirmed/not, and records a verdict:
+
+```python
+# checks/open_redirect.py
+from harness import record_verdict
+
+def run(guard, evidence_dir, target, sess):
+    canary = "https://evil.example"
+    r = sess.get(target["url_template"].format(payload=canary), allow_redirects=False)
+    location = r.headers.get("Location", "")
+    confirmed = r.status_code in (301, 302, 307, 308) and location.startswith(canary)
+    record_verdict(evidence_dir, {
+        "check": "open_redirect", "url": r.request.url, "confirmed": confirmed,
+        "severity_hint": "Medium" if confirmed else "n/a",
+        "reason": f"Redirects to attacker-controlled {location!r}" if confirmed
+                  else "No external redirect — safe.",
+    })
+    return confirmed
+```
+Then expose it as one `Tool(...)` in `agent/tools.py` and the agent can use it.
+That's the whole plugin story. Good next ones: CSRF, JWT/auth flaws, read-only SQLi,
+SSTI, CORS misconfig.
+
+## Project layout
+- `harness.py` — ScopeGuard + GuardedSession + evidence capture (the safety spine).
+- `agent/` — orchestrator loop, pluggable LLM, SQLite state, governance, tools, dashboard, diffing.
+- `recon/` — scope-bound crawler (`crawler.py`) + browser handoff (`browser.py`).
+- `identity/` — mail.tm temp-email + multi-account session manager.
+- `oast/` — out-of-band callback listener for blind vulns.
+- `checks/` — the confirmable bug modules.
+- `report.py` — evidence + verdicts → Markdown.
+- `templates/` — ready-to-use Juice Shop / DVWA configs.
+- `selftest/` — loopback vulnerable app + offline proofs.
+
+## The one boundary
+It only ever talks to hosts a program has authorized you to test. Keep it that way,
+and this tool keeps you *paid, not banned*.

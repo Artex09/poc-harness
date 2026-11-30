@@ -35,3 +35,11 @@ services:
   # Utility services the IDENTITY layer may contact (NOT the target). Temp-email
   # is test infrastructure and sits outside the target Scope Guard by design.
   tempmail_api: "https://api.mail.tm"
+
+oast:
+  # Out-of-band callback listener for BLIND vulns (blind SSRF/XSS).
+  bind_host: "127.0.0.1"
+  port: 0                   # 0 = pick a free port
+  public_base: ""           # EXTERNAL targets can't reach localhost — set this to a
+                            # tunnel (ngrok/cloudflared) or collaborator URL that reaches here.
+

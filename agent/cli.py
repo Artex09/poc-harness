@@ -31,6 +31,7 @@ def main(argv=None):
     ap.add_argument("--evidence-dir", help="where evidence/report/state go")
     ap.add_argument("--max-steps", type=int, help="hard cap on agent iterations")
     ap.add_argument("--yes", action="store_true", help="auto-approve sensitive actions (full-auto)")
+    ap.add_argument("--tui", action="store_true", help="live rich dashboard of the agent loop")
     ap.add_argument("--profile", help="target profile JSON (register/login specs, start_url)")
     args = ap.parse_args(argv)
 
@@ -59,8 +60,18 @@ def main(argv=None):
     print(f"   autonomy: {'FULL-AUTO' if cfg.autonomy.auto_approve else 'human-in-the-loop'}")
     print()
 
-    orch = Orchestrator(cfg, target_profile=profile)
-    result = orch.run()
+    if args.tui:
+        from .dashboard import Dashboard, RICH_AVAILABLE
+        if not RICH_AVAILABLE:
+            print("(rich not installed — falling back to plain output; pip install rich)")
+            result = Orchestrator(cfg, target_profile=profile).run()
+        else:
+            dash = Dashboard(cfg)
+            with dash.live():
+                result = Orchestrator(cfg, target_profile=profile, observer=dash.handle).run()
+    else:
+        orch = Orchestrator(cfg, target_profile=profile)
+        result = orch.run()
     print("\n== run complete ==")
     print(json.dumps(result, indent=2, default=str))
     return 0

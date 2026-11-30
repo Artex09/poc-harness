@@ -12,6 +12,8 @@ The orders endpoint ignores the session entirely — that IS the IDOR. Registrat
 exists so the agent's identity layer has a real flow to exercise."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
+import threading
+import urllib.request
 import uuid
 
 ORDERS = {
@@ -48,6 +50,21 @@ class H(BaseHTTPRequestHandler):
             if oid in ORDERS:
                 return self._send(200, ORDERS[oid], "application/json")
             return self._send(404, '{"error":"not found"}', "application/json")
+        # BUG 1b (TRUE per-user IDOR): requires a session, but hands ANY order to
+        # ANY logged-in user — so anon gets 401, but attacker reads victim's order.
+        if u.path.startswith("/v2/orders/"):
+            if "session=" not in self.headers.get("Cookie", ""):
+                return self._send(401, '{"error":"login required"}', "application/json")
+            oid = u.path.rsplit("/", 1)[-1]
+            if oid in ORDERS:
+                return self._send(200, ORDERS[oid], "application/json")
+            return self._send(404, '{"error":"not found"}', "application/json")
+        # BUG 3 (Blind SSRF): fetches any url server-side, no response shown to caller.
+        if u.path == "/fetch":
+            tgt = parse_qs(u.query).get("url", [""])[0]
+            if tgt:
+                threading.Thread(target=self._ssrf, args=(tgt,), daemon=True).start()
+            return self._send(200, '{"status":"queued"}', "application/json")
         # BUG 2 (reflected XSS): reflects q with no encoding.
         if u.path == "/search":
             q = parse_qs(u.query).get("q", [""])[0]
@@ -68,6 +85,12 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(b)
         return self._send(404, "nope", "text/plain")
+
+    def _ssrf(self, tgt):
+        try:
+            urllib.request.urlopen(tgt, timeout=3).read()
+        except Exception:
+            pass
 
     def _send(self, code, body, ctype):
         b = body.encode()

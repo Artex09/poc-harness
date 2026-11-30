@@ -1,0 +1,20 @@
+{
+  "_comment": "DVWA target profile. DVWA has no self-registration and its login form carries an anti-CSRF user_token, so the cleanest path is browser_handoff (a real browser fills the form, the session cookie is handed to a GuardedSession). The browser_actions below are a ready template for the browser_handoff tool.",
+
+  "start_url": "http://localhost:4280/",
+  "email_provider": "mock",
+
+  "_browser_handoff_example": {
+    "label": "A",
+    "start_url": "http://localhost:4280/login.php",
+    "actions": [
+      { "fill": ["input[name=username]", "admin"] },
+      { "fill": ["input[name=password]", "password"] },
+      { "click": "input[type=submit]" },
+      { "wait_for": "#main_body" }
+    ]
+  },
+
+  "_reflected_xss_target": "http://localhost:4280/vulnerabilities/xss_r/?name={payload}",
+  "_sqli_target": "http://localhost:4280/vulnerabilities/sqli/?id={payload}&Submit=Submit"
+}

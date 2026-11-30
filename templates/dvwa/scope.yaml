@@ -1,0 +1,23 @@
+# DVWA (Damn Vulnerable Web Application) — self-hosted training target.
+#   docker run --rm -it -p 4280:80 vulnerables/web-dvwa   (then set security to Low)
+# Localhost only. Login is a form with a CSRF token, so use browser_handoff
+# (see templates/dvwa/profile.json and templates/README.md).
+program: "DVWA (LOCAL training target)"
+policy_url: "https://github.com/digininja/DVWA"
+authorization: >
+  Self-hosted, intentionally-vulnerable training app on your own machine.
+  Testing your own localhost instance only.
+
+in_scope_hosts:
+  - "127.0.0.1"
+  - "localhost"
+
+out_of_scope_hosts: []
+
+rules:
+  max_requests_per_second: 20
+  destructive_allowed: false
+
+test_accounts:
+  - id: "A"
+    note: "default creds admin / password (set DVWA security to Low first)"

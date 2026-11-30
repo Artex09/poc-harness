@@ -63,7 +63,8 @@ Respond with ONE JSON action."""
 
 
 class Orchestrator:
-    def __init__(self, config: Config, target_profile: dict | None = None, scripted=None):
+    def __init__(self, config: Config, target_profile: dict | None = None, scripted=None,
+                 observer=None):
         self.cfg = config
         self.guard = load_scope(config.scope_path)
         self.state = State(config.state_path)
@@ -71,13 +72,31 @@ class Orchestrator:
         self.toolbox = build_toolbox()
         self.perms = PermissionManager(config.autonomy, self.state)
         self.profile = target_profile or {}
+        self.observer = observer          # optional callable(event: dict) -> None, for the TUI
 
+        self._oast = None                 # lazily created OAST listener (blind checks)
         provider = (self.profile.get("email_provider") or "mock").lower()
         email = (MailTmProvider(config.services.tempmail_api) if provider == "mailtm"
                  else MockEmailProvider())
         self.accounts = AccountManager(self.guard, config.evidence_dir, self.state, email)
         self.ctx = Context(self.guard, self.state, config.evidence_dir,
                            self.accounts, self.profile, config)
+        self.ctx.orchestrator = self      # lets tools reach get_oast()
+
+    def _emit(self, kind, **data):
+        if self.observer:
+            try:
+                self.observer({"kind": kind, **data})
+            except Exception:
+                pass
+
+    def get_oast(self):
+        """Lazily start the OAST listener for blind checks."""
+        if self._oast is None:
+            from oast import OASTListener
+            o = self.cfg.oast
+            self._oast = OASTListener(o.bind_host, o.port, o.public_base or None).start()
+        return self._oast
 
     def run(self) -> dict:
         start = time.time()
@@ -86,6 +105,9 @@ class Orchestrator:
         self.state.record_event(0, "run_start",
                                 {"program": self.guard.program, "goal": self.cfg.goal,
                                  "llm": self.llm.name, "model": self.cfg.llm.model})
+        self._emit("start", program=self.guard.program, goal=self.cfg.goal,
+                   provider=self.llm.name, model=self.cfg.llm.model,
+                   max_steps=self.cfg.limits.max_steps)
 
         for step in range(1, self.cfg.limits.max_steps + 1):
             if time.time() - start > self.cfg.limits.wall_clock_seconds:
@@ -111,7 +133,9 @@ class Orchestrator:
             args = action.get("args", {}) or {}
             thought = action.get("thought", "")
             self.state.record_event(step, "plan", {"thought": thought, "action": name, "args": args})
-            print(f"  step {step}: {name}  — {thought[:80]}")
+            self._emit("plan", step=step, action=name, thought=thought, args=args)
+            if not self.observer:
+                print(f"  step {step}: {name}  — {thought[:80]}")
 
             if name not in self.toolbox:
                 last_obs = {"ok": False, "error": f"unknown tool {name!r}. "
@@ -119,11 +143,13 @@ class Orchestrator:
                 continue
 
             allowed, reason = self.perms.authorize(step, name, args)
+            self._emit("scope", step=step, action=name, allowed=allowed, reason=reason)
             if not allowed:
                 last_obs = {"ok": False, "error": f"action denied by governance: {reason}"}
                 continue
 
             tool = self.toolbox[name]
+            self._emit("act", step=step, action=name, args=args)
             try:
                 result = tool.handler(self.ctx, **args)
             except TypeError as e:
@@ -137,20 +163,26 @@ class Orchestrator:
 
             last_obs = result
             self.state.record_event(step, "observe", {"tool": name, "result": result})
+            self._emit("verdict", step=step, action=name, result=result,
+                       counts=self.state.counts())
 
             if name == "finish" or result.get("finished"):
                 self.state.record_event(step, "run_end", {"summary": result.get("summary", "")})
+                self._emit("end", summary=result.get("summary", ""), counts=self.state.counts())
                 return self._finalize(step, result.get("summary", ""))
 
         return self._finalize(self.cfg.limits.max_steps, "stopped on budget/limit")
 
     def _finalize(self, steps, summary) -> dict:
-        import report
-        md = report.build(self.cfg.evidence_dir)
         import os
+        import report
+        if self._oast:
+            self._oast.stop()
+        md = report.build(self.cfg.evidence_dir)
         rpath = os.path.join(self.cfg.evidence_dir, "report.md")
         with open(rpath, "w", encoding="utf-8") as f:
             f.write(md)
         counts = self.state.counts()
+        self._emit("end", summary=summary, counts=counts)
         self.state.close()
         return {"steps": steps, "summary": summary, "counts": counts, "report": rpath}

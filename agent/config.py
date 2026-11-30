@@ -38,9 +38,16 @@ class LimitsConfig:
 class AutonomyConfig:
     # Tools that always need a human yes before they run (destructive-ish / noisy).
     require_approval_for: list = field(default_factory=lambda: [
-        "create_identity", "check_reflected_xss",
+        "create_identity", "check_reflected_xss", "check_blind_oast", "browser_handoff",
     ])
     auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
+
+
+@dataclass
+class OASTConfig:
+    bind_host: str = "127.0.0.1"
+    port: int = 0                     # 0 = pick a free port
+    public_base: str = ""             # tunnel/collaborator URL for EXTERNAL targets
 
 
 @dataclass
@@ -62,6 +69,7 @@ class Config:
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     autonomy: AutonomyConfig = field(default_factory=AutonomyConfig)
     services: ServicesConfig = field(default_factory=ServicesConfig)
+    oast: OASTConfig = field(default_factory=OASTConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -78,7 +86,8 @@ class Config:
         cfg.state_path = raw.get("state_path", cfg.state_path)
 
         for section, dc in (("llm", cfg.llm), ("limits", cfg.limits),
-                            ("autonomy", cfg.autonomy), ("services", cfg.services)):
+                            ("autonomy", cfg.autonomy), ("services", cfg.services),
+                            ("oast", cfg.oast)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)

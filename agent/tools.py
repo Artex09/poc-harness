@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from recon.crawler import crawl
-from checks import idor, access_control, reflected_xss
+from checks import idor, access_control, reflected_xss, idor_semantic, blind_oast
 
 
 @dataclass
@@ -86,6 +86,49 @@ def _h_check_idor(ctx: Context, url_template: str, victim_object_id: str,
     return {"ok": True, "confirmed": confirmed, "url": url}
 
 
+def _h_check_idor_semantic(ctx: Context, url: str, attacker_label: str = "A",
+                           victim_label: str = "B", use_anon: bool = True,
+                           strip_keys: list | None = None) -> dict:
+    atk = ctx.accounts.get(attacker_label)
+    vic = ctx.accounts.get(victim_label)
+    if not atk or not vic:
+        return {"ok": False, "error": f"need identities {attacker_label} and {victim_label} created first"}
+    anon = (ctx.accounts.get("anon") or ctx.accounts.anonymous("anon")).session if use_anon else None
+    target = {"url": url, "strip_keys": strip_keys}
+    confirmed = idor_semantic.run(ctx.guard, ctx.evidence_dir, target,
+                                  atk.session, vic.session, anon)
+    _record_finding(ctx, "idor_semantic", url, confirmed, "High" if confirmed else "")
+    return {"ok": True, "confirmed": confirmed, "url": url}
+
+
+def _h_check_blind_oast(ctx: Context, url_template: str, session_label: str = "anon",
+                        method: str = "GET", wait: int = 15) -> dict:
+    if not getattr(ctx, "orchestrator", None):
+        return {"ok": False, "error": "OAST listener unavailable in this context"}
+    listener = ctx.orchestrator.get_oast()
+    ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
+    target = {"url_template": url_template, "method": method, "wait": wait}
+    confirmed = blind_oast.run(ctx.guard, ctx.evidence_dir, target, ident.session, listener)
+    url = url_template.replace("{oast}", listener.base_url + "/<canary>")
+    _record_finding(ctx, "blind_oast", url, confirmed, "High" if confirmed else "")
+    return {"ok": True, "confirmed": confirmed, "callback_url_base": listener.base_url}
+
+
+def _h_browser_handoff(ctx: Context, label: str, start_url: str, actions: list,
+                       auth_header_from: str | None = None) -> dict:
+    """Log in with a real browser (JS/SPA), then bind the auth to a fast GuardedSession."""
+    from recon import browser
+    if not browser.PLAYWRIGHT_AVAILABLE:
+        return {"ok": False, "error": "Playwright not installed. "
+                "Run: pip install playwright && playwright install chromium"}
+    state = browser.browser_login(start_url, actions)
+    ident = ctx.accounts.get(label) or ctx.accounts.anonymous(label)
+    summary = browser.apply_to_session(ident.session, state["origin"], state["cookies"],
+                                       state.get("local_storage"), auth_header_from)
+    ctx.state.add_identity(label, status="browser-auth", notes=str(summary))
+    return {"ok": True, "label": label, **summary}
+
+
 def _h_check_access_control(ctx: Context, url: str, sensitive_marker: str,
                             session_label: str = "anon") -> dict:
     ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
@@ -128,6 +171,18 @@ def build_toolbox() -> dict[str, Tool]:
              {"url_template": "URL with {id}", "victim_object_id": "id owned by victim",
               "ownership_marker": "string only victim's object contains",
               "attacker_label": "identity label", "victim_label": "identity label"}, _h_check_idor),
+        Tool("check_idor_semantic", "Prove IDOR without a marker: attacker's response ~= victim's "
+             "own response (dynamic fields neutralised). Also flags public-data exposure.",
+             {"url": "victim's object URL", "attacker_label": "identity", "victim_label": "identity",
+              "strip_keys": "optional json keys to ignore"}, _h_check_idor_semantic),
+        Tool("check_blind_oast", "Prove BLIND injection (SSRF/XSS): plant a callback canary in a param "
+             "and watch our listener for the target's out-of-band request.",
+             {"url_template": "target URL with {oast} placeholder", "session_label": "identity",
+              "method": "GET/POST", "wait": "seconds"}, _h_check_blind_oast),
+        Tool("browser_handoff", "Use a real browser for JS/SPA login, then hand the auth cookies/JWT "
+             "to a fast GuardedSession (needs Playwright).",
+             {"label": "identity", "start_url": "login page", "actions": "list of browser steps"},
+             _h_browser_handoff),
         Tool("check_access_control", "Does a low-priv/anon session receive sensitive data it shouldn't?",
              {"url": "endpoint", "sensitive_marker": "string proving a leak",
               "session_label": "identity to use"}, _h_check_access_control),

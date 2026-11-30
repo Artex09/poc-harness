@@ -1,0 +1,23 @@
+{
+  "_comment": "OWASP Juice Shop target profile. JSON API, JWT returned in the login body. No email verification, so email_provider=mock. IDOR targets to try: /api/Baskets/{id}, /rest/basket/{id}, /api/Feedbacks/{id}.",
+
+  "start_url": "http://localhost:3000/",
+  "email_provider": "mock",
+
+  "register_spec": {
+    "url": "http://localhost:3000/api/Users",
+    "method": "POST",
+    "content": "json",
+    "fields": { "email": "{email}", "password": "{password}", "passwordRepeat": "{password}" },
+    "success_status": [200, 201]
+  },
+
+  "login_spec": {
+    "url": "http://localhost:3000/rest/user/login",
+    "method": "POST",
+    "content": "json",
+    "fields": { "email": "{email}", "password": "{password}" },
+    "success_status": [200],
+    "token_json_path": "authentication.token"
+  }
+}
