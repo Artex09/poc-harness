@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poc-harness"
+version = "0.3.0"
+description = "Autonomous, scope-locked AI pentest agent that confirms bugs with evidence — built to not get you banned."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["security", "bug-bounty", "pentest", "agent", "llm", "idor", "oast"]
+dependencies = ["requests", "pyyaml", "lxml", "httpx"]
+
+[project.optional-dependencies]
+llm = ["anthropic", "openai"]
+tui = ["rich"]
+browser = ["playwright", "playwright-stealth"]
+all = ["anthropic", "openai", "rich", "playwright", "playwright-stealth"]
+
+[project.scripts]
+poch = "cli.main:main"
+
+[tool.setuptools]
+py-modules = ["harness", "report"]
+packages = ["agent", "recon", "identity", "oast", "checks", "cli"]

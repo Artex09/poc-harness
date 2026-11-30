@@ -59,16 +59,37 @@ It spins up a deliberately-vulnerable loopback app, then the agent recons it, ma
 two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
 and writes `selftest/agent_evidence/report.md`.
 
+## Install
+```bash
+pip install -e .            # installs the `poch` command (+ requests/lxml/httpx/pyyaml)
+pip install -e ".[all]"     # also rich (TUI), anthropic/openai, playwright (SPA handoff)
+```
+No install needed to try it — `python poch.py <command>` works straight from a clone.
+
 ## Run it for real (authorized targets only)
 ```bash
-cp agent.yaml.example agent.yaml     # choose brain, limits, autonomy
+poch init                           # scaffold scope.yaml + agent.yaml + profile.json
 # edit scope.yaml for YOUR program FIRST — nothing runs outside it
-python run_agent.py --config agent.yaml --profile profile.json
-#   --yes       full-auto (skip approvals)
-#   --tui       live dashboard
-#   --provider claude --model claude-opus-5   # stronger brain (set ANTHROPIC_API_KEY)
+poch run --config agent.yaml --profile profile.json --tui
+#   --yes                                   full-auto (skip approvals)
+#   --provider claude --model claude-opus-5   stronger brain (set ANTHROPIC_API_KEY)
 ```
 Or try a legal practice target right now — see [`templates/`](templates/) (OWASP Juice Shop, DVWA).
+
+## CLI (`poch`)
+```
+poch run        run the autonomous agent against an authorized target
+poch recon      map a target's attack surface (crawl only)
+poch report     build the Markdown report from an evidence dir
+poch scope      validate and show what a scope.yaml allows / blocks
+poch state      inspect an evidence/state.db (counts, findings, identities)
+poch oast       start a standalone out-of-band callback listener
+poch init       scaffold scope.yaml / agent.yaml / profile.json here
+poch selftest   run the offline self-tests (all | agent | features | advanced)
+poch version    show version + environment
+```
+`poch <command> -h` for options. (On Windows, if the bare `poch` isn't found, add Python's
+`Scripts` dir to PATH, or just use `python poch.py`.)
 
 > The agent **cannot test anything `scope.yaml` doesn't authorize.** Autonomy changes
 > what it *decides*, never what it's *allowed to touch*.
@@ -137,6 +158,7 @@ SSTI, CORS misconfig.
 - `oast/` — out-of-band callback listener for blind vulns.
 - `checks/` — the confirmable bug modules.
 - `report.py` — evidence + verdicts → Markdown.
+- `cli/` — the `poch` command (run/recon/report/scope/state/oast/init/selftest).
 - `templates/` — ready-to-use Juice Shop / DVWA configs.
 - `selftest/` — loopback vulnerable app + offline proofs.
 

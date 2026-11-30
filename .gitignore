@@ -8,3 +8,7 @@ evidence/
 .env
 demo.cast
 *.tmp
+*.egg-info/
+build/
+dist/
+.eggs/

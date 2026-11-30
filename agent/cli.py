@@ -60,18 +60,8 @@ def main(argv=None):
     print(f"   autonomy: {'FULL-AUTO' if cfg.autonomy.auto_approve else 'human-in-the-loop'}")
     print()
 
-    if args.tui:
-        from .dashboard import Dashboard, RICH_AVAILABLE
-        if not RICH_AVAILABLE:
-            print("(rich not installed — falling back to plain output; pip install rich)")
-            result = Orchestrator(cfg, target_profile=profile).run()
-        else:
-            dash = Dashboard(cfg)
-            with dash.live():
-                result = Orchestrator(cfg, target_profile=profile, observer=dash.handle).run()
-    else:
-        orch = Orchestrator(cfg, target_profile=profile)
-        result = orch.run()
+    from .runner import execute
+    result = execute(cfg, profile, tui=args.tui)
     print("\n== run complete ==")
     print(json.dumps(result, indent=2, default=str))
     return 0
