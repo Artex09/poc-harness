@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from typing import Callable
 
 from recon.crawler import crawl
-from checks import idor, access_control, reflected_xss, idor_semantic, blind_oast
+from checks import (idor, access_control, reflected_xss, idor_semantic, blind_oast,
+                    business_logic, race_condition, deserialization)
+from agent import healing
+from agent.planner import PlanGraph
+from agent.chain import run_chain, Blackboard
 
 
 @dataclass
@@ -147,6 +151,79 @@ def _h_check_reflected_xss(ctx: Context, url_template: str,
     return {"ok": True, "confirmed": confirmed, "url": url_template}
 
 
+def _h_http_request(ctx: Context, url: str, method: str = "GET", headers: dict | None = None,
+                    params: dict | None = None, json_body=None, data=None,
+                    session_label: str = "anon", heal: bool = False) -> dict:
+    """Low-level scope-checked request. The building block for attack chains.
+    heal=True turns on the self-correction loop (reformulate on WAF/4xx/5xx)."""
+    ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
+    kwargs = {}
+    if headers: kwargs["headers"] = headers
+    if params: kwargs["params"] = params
+    if json_body is not None: kwargs["json"] = json_body
+    if data is not None: kwargs["data"] = data
+    if heal:
+        llm = getattr(ctx, "llm", None)
+        resp, attempts = healing.request_with_healing(ident.session, llm, method, url, **kwargs)
+    else:
+        resp = ident.session.request(method, url, **kwargs)
+        attempts = [{"status": resp.status_code}]
+    try:
+        js = resp.json()
+    except Exception:
+        js = None
+    return {"ok": True, "status": resp.status_code, "url": url, "json": js,
+            "body": resp.text[:1500], "headers": dict(resp.headers), "attempts": attempts}
+
+
+def _h_run_attack_chain(ctx: Context, nodes: list) -> dict:
+    """Execute a multi-step dependency graph: output of one step feeds the next."""
+    toolbox = ctx.orchestrator.toolbox
+    graph = PlanGraph.from_dicts(nodes)
+    summary = run_chain(graph, toolbox, ctx, Blackboard())
+    return {"ok": True, **summary}
+
+
+def _h_check_business_logic(ctx: Context, url_template: str, good_value=1, bad_value=-5,
+                            numeric_field: str = "total", label: str = "workflow-abuse",
+                            session_label: str = "anon") -> dict:
+    ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
+    target = {"good_url": url_template.replace("{value}", str(good_value)),
+              "bad_url": url_template.replace("{value}", str(bad_value)),
+              "numeric_field": numeric_field, "label": label}
+    confirmed = business_logic.run(ctx.guard, ctx.evidence_dir, target, ident.session)
+    _record_finding(ctx, "business_logic", target["bad_url"], confirmed, "High" if confirmed else "")
+    return {"ok": True, "confirmed": confirmed, "url": target["bad_url"]}
+
+
+def _h_check_race_condition(ctx: Context, url: str, method: str = "POST", concurrency: int = 30,
+                            success_marker: str = "", expected_max: int = 1,
+                            session_label: str = "anon") -> dict:
+    ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
+    cookies = {c.name: c.value for c in ident.session.s.cookies}
+    headers = {}
+    if ident.session.s.headers.get("Authorization"):
+        headers["Authorization"] = ident.session.s.headers["Authorization"]
+    target = {"url": url, "method": method, "success_marker": success_marker,
+              "expected_max": expected_max}
+    confirmed = race_condition.run(ctx.guard, ctx.evidence_dir, target,
+                                   concurrency=concurrency, cookies=cookies, headers=headers)
+    _record_finding(ctx, "race_condition", url, confirmed, "High" if confirmed else "")
+    return {"ok": True, "confirmed": confirmed, "url": url}
+
+
+def _h_check_deserialization(ctx: Context, url: str, method: str = "POST", wait: int = 8,
+                             carry: str = "body", session_label: str = "anon") -> dict:
+    if not getattr(ctx, "orchestrator", None):
+        return {"ok": False, "error": "OAST listener unavailable in this context"}
+    listener = ctx.orchestrator.get_oast()
+    ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
+    target = {"url": url, "method": method, "as": carry}
+    confirmed = deserialization.run(ctx.guard, ctx.evidence_dir, target, ident.session, listener, wait)
+    _record_finding(ctx, "deserialization", url, confirmed, "Critical" if confirmed else "")
+    return {"ok": True, "confirmed": confirmed, "url": url}
+
+
 def _h_record_note(ctx: Context, key: str, value) -> dict:
     ctx.state.note(key, value)
     return {"ok": True, "noted": key}
@@ -188,6 +265,27 @@ def build_toolbox() -> dict[str, Tool]:
               "session_label": "identity to use"}, _h_check_access_control),
         Tool("check_reflected_xss", "Prove reflected XSS context safely (canary, no live payload spray).",
              {"url_template": "URL with {payload}", "session_label": "identity to use"}, _h_check_reflected_xss),
+        Tool("http_request", "Low-level scope-checked HTTP request (building block for chains). "
+             "Set heal=true for the self-correction loop on WAF/4xx/5xx.",
+             {"url": "target url", "method": "GET/POST/...", "headers": "dict", "params": "dict",
+              "json_body": "json", "data": "form", "session_label": "identity", "heal": "bool"},
+             _h_http_request),
+        Tool("run_attack_chain", "Execute a multi-step dependency graph (leak -> reuse -> escalate). "
+             "Each node: id, tool, args (may use ${var}), capture {var: result.path}, depends_on.",
+             {"nodes": "list of step dicts"}, _h_run_attack_chain),
+        Tool("check_business_logic", "Abuse a workflow (e.g. negative quantity / price tamper) and "
+             "flag if the server accepts it. url_template uses {value}.",
+             {"url_template": "url with {value}", "good_value": "normal", "bad_value": "abusive",
+              "numeric_field": "json field that shouldn't go negative"}, _h_check_business_logic),
+        Tool("check_race_condition", "Fire a concurrent burst to break a single-use action "
+             "(TOCTOU/locking flaw). Counts successes vs expected_max.",
+             {"url": "endpoint", "method": "POST", "concurrency": "int",
+              "success_marker": "string marking success", "expected_max": "allowed successes"},
+             _h_check_race_condition),
+        Tool("check_deserialization", "Blind insecure-deserialization / object-injection via OAST: "
+             "sends pickle/PHP/JSON payloads with a callback canary and watches the listener.",
+             {"url": "sink endpoint", "method": "POST", "carry": "body|<field>", "wait": "seconds"},
+             _h_check_deserialization),
         Tool("record_note", "Save a note to persistent memory for later steps.",
              {"key": "string", "value": "any"}, _h_record_note),
         Tool("finish", "Stop: the goal is met or no further safe action remains.",

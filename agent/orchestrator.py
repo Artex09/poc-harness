@@ -81,7 +81,8 @@ class Orchestrator:
         self.accounts = AccountManager(self.guard, config.evidence_dir, self.state, email)
         self.ctx = Context(self.guard, self.state, config.evidence_dir,
                            self.accounts, self.profile, config)
-        self.ctx.orchestrator = self      # lets tools reach get_oast()
+        self.ctx.orchestrator = self      # lets tools reach get_oast() / toolbox
+        self.ctx.llm = self.llm           # lets the healing loop reach the brain
 
     def _emit(self, kind, **data):
         if self.observer:

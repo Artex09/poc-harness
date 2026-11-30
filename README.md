@@ -52,7 +52,8 @@ Every design decision here is anti-ban:
 ```bash
 python selftest/run_agent_selftest.py          # scripted brain drives the real loop end-to-end
 python selftest/run_agent_selftest.py --tui    # ...with the live dashboard
-python selftest/run_features_selftest.py       # proves diffing / semantic-IDOR / OAST / handoff
+python selftest/run_features_selftest.py       # diffing / semantic-IDOR / OAST / browser handoff
+python selftest/run_advanced_selftest.py       # self-healing / attack-chains / race / deser / stealth
 ```
 It spins up a deliberately-vulnerable loopback app, then the agent recons it, makes
 two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
@@ -81,6 +82,16 @@ Or try a legal practice target right now — see [`templates/`](templates/) (OWA
 | **Live TUI dashboard** (`agent/dashboard.py`) | The `Plan → ScopeCheck → Act → Verdict` loop, live, powered by `rich`. |
 | **Local-first brain** | Runs on your own Ollama for free; swap to Claude/OpenAI with one flag. |
 
+### From scanner to operator (Phase 3)
+| Capability | What it buys you |
+|---|---|
+| **Multi-step attack chains** (`agent/planner.py`, `agent/chain.py`) | A dependency graph of steps where each one's output feeds the next: *leak a token → reuse it → reach `/admin`*. Not just isolated findings — composite impact. |
+| **Self-healing loop** (`agent/healing.py`) | On a WAF/4xx/5xx block, the failing response is fed back to the LLM, which proposes a repaired retry (extra header, tweaked param), bounded to N tries. The agent adapts instead of stalling. |
+| **Browser stealth + SPA waiting** (`recon/browser.py`) | Built-in anti-automation evasions (masks `navigator.webdriver`, WebGL, plugins; uses `playwright-stealth` if installed) and `networkidle` waiting + token pre-injection for React/Vue apps behind anti-bot. |
+| **Business-logic testing** (`checks/business_logic.py`) | Abuses the *workflow* (negative quantities, price tampering) and flags when the server accepts it — the flaws fuzzers miss. |
+| **Race conditions** (`checks/race_condition.py`) | `asyncio`+`httpx` fires a concurrent burst to break single-use actions (TOCTOU/locking), counting successes vs. what should be possible. |
+| **Blind deserialization** (`checks/deserialization.py`, `agent/payloads.py`) | Sends pickle/PHP/JSON payloads carrying an OAST canary and watches for the callback — object injection proven out-of-band. |
+
 ## How the agent works
 ```
 plan (LLM picks a tool) → authorize (governance / you) → act (through ScopeGuard)
@@ -88,8 +99,10 @@ plan (LLM picks a tool) → authorize (governance / you) → act (through ScopeG
 ```
 All capability lives in `agent/tools.py`; all judgment in the LLM; all safety in
 `agent/governance.py` + `harness.ScopeGuard`. Tools today: `recon_crawl`, `list_surface`,
-`create_identity`, `browser_handoff`, `check_idor`, `check_idor_semantic`,
-`check_access_control`, `check_reflected_xss`, `check_blind_oast`, `record_note`, `finish`.
+`create_identity`, `browser_handoff`, `http_request` (with `heal`), `run_attack_chain`,
+`check_idor`, `check_idor_semantic`, `check_access_control`, `check_reflected_xss`,
+`check_blind_oast`, `check_business_logic`, `check_race_condition`, `check_deserialization`,
+`record_note`, `finish`.
 
 ## Add a new bug class in ~40 lines  ⭐ (PRs welcome)
 A check is just a function that takes guarded session(s) + a `target`, sends the
@@ -118,7 +131,7 @@ SSTI, CORS misconfig.
 
 ## Project layout
 - `harness.py` — ScopeGuard + GuardedSession + evidence capture (the safety spine).
-- `agent/` — orchestrator loop, pluggable LLM, SQLite state, governance, tools, dashboard, diffing.
+- `agent/` — orchestrator loop, pluggable LLM, SQLite state, governance, tools, dashboard, diffing, planner+chain (multi-step), healing (self-correction), payloads.
 - `recon/` — scope-bound crawler (`crawler.py`) + browser handoff (`browser.py`).
 - `identity/` — mail.tm temp-email + multi-account session manager.
 - `oast/` — out-of-band callback listener for blind vulns.

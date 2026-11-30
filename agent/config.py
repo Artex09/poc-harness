@@ -39,6 +39,7 @@ class AutonomyConfig:
     # Tools that always need a human yes before they run (destructive-ish / noisy).
     require_approval_for: list = field(default_factory=lambda: [
         "create_identity", "check_reflected_xss", "check_blind_oast", "browser_handoff",
+        "check_race_condition", "check_deserialization", "run_attack_chain",
     ])
     auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
 

@@ -20,7 +20,13 @@ browser_login() needs it. Install once:
 """
 from __future__ import annotations
 
+import json
 from urllib.parse import urlparse
+
+
+def _json_js(obj) -> str:
+    """Serialize a dict for safe inline embedding in injected JavaScript."""
+    return json.dumps(obj)
 
 try:
     from playwright.sync_api import sync_playwright
@@ -37,8 +43,50 @@ def _require():
             "    pip install playwright && playwright install chromium")
 
 
+# Built-in anti-automation evasions (no extra dependency). Injected before any page
+# script runs, so navigator.webdriver et al. look like a real browser. For heavier
+# fingerprinting, `pip install playwright-stealth` is used automatically if present.
+STEALTH_JS = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+window.chrome = window.chrome || {runtime: {}};
+const _q = window.navigator.permissions && window.navigator.permissions.query;
+if (_q) {
+  window.navigator.permissions.query = (p) => (
+    p && p.name === 'notifications'
+      ? Promise.resolve({state: Notification.permission})
+      : _q(p)
+  );
+}
+const _gp = WebGLRenderingContext.prototype.getParameter;
+WebGLRenderingContext.prototype.getParameter = function (p) {
+  if (p === 37445) return 'Intel Inc.';
+  if (p === 37446) return 'Intel Iris OpenGL Engine';
+  return _gp.call(this, p);
+};
+"""
+
+
+def stealth_script() -> str:
+    """The init script that masks common automation indicators."""
+    return STEALTH_JS
+
+
+def _apply_stealth(ctx):
+    ctx.add_init_script(STEALTH_JS)
+    try:                                   # use playwright-stealth too, if installed
+        from playwright_stealth import stealth_sync  # type: ignore
+        return stealth_sync
+    except Exception:
+        return None
+
+
 def browser_login(start_url: str, actions: list[dict], headless: bool = True,
-                  settle_ms: int = 800) -> dict:
+                  settle_ms: int = 800, stealth: bool = True,
+                  wait_networkidle: bool = True,
+                  inject_cookies: list[dict] | None = None,
+                  inject_local_storage: dict | None = None) -> dict:
     """
     Run a small action script in a real browser and return the auth state.
 
@@ -47,27 +95,44 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
       {"fill": ["#email", "{email}"]}        # selector, value
       {"click": "button[type=submit]"}
       {"wait_for": "#dashboard"}             # wait for a selector to appear
+      {"wait_networkidle": true}             # wait for network activity to settle (SPAs)
       {"wait_ms": 1500}
+
+    stealth masks automation indicators; wait_networkidle waits for XHR/fetch to
+    settle after navigation (SPA-friendly). inject_cookies/inject_local_storage
+    pre-authenticate the context so the browser starts as a real logged-in user.
 
     Returns {"origin", "cookies": [...], "local_storage": {...}}.
     """
     _require()
+    goto_wait = "networkidle" if wait_networkidle else "load"
     result = {"origin": "", "cookies": [], "local_storage": {}}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
         ctx = browser.new_context()
+        if stealth:
+            _apply_stealth(ctx)
+        if inject_cookies:
+            ctx.add_cookies(inject_cookies)
         page = ctx.new_page()
-        page.goto(start_url)
+        if inject_local_storage:
+            origin = start_url
+            page.add_init_script(
+                "(() => { const d=%s; for (const k in d) localStorage.setItem(k, d[k]); })()"
+                % _json_js(inject_local_storage))
+        page.goto(start_url, wait_until=goto_wait)
         for act in actions:
             (k, v), = act.items()
             if k == "goto":
-                page.goto(v)
+                page.goto(v, wait_until=goto_wait)
             elif k == "fill":
                 page.fill(v[0], v[1])
             elif k == "click":
                 page.click(v)
             elif k == "wait_for":
                 page.wait_for_selector(v, timeout=15000)
+            elif k == "wait_networkidle":
+                page.wait_for_load_state("networkidle")
             elif k == "wait_ms":
                 page.wait_for_timeout(int(v))
         page.wait_for_timeout(settle_ms)
