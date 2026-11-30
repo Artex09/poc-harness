@@ -60,7 +60,12 @@ def cmd_run(args) -> int:
     from agent.config import Config
     from agent.runner import execute
 
-    cfg = Config.load(args.config)
+    # Auto-discover config/profile in the current dir so `poch run` just works after `poch init`.
+    config_path = args.config
+    if not config_path and os.path.exists("agent.yaml"):
+        config_path = "agent.yaml"
+        print("using ./agent.yaml")
+    cfg = Config.load(config_path)
     if args.scope: cfg.scope_path = args.scope
     if args.start_url: cfg.start_url = args.start_url
     if args.goal: cfg.goal = args.goal
@@ -74,8 +79,11 @@ def cmd_run(args) -> int:
     if args.yes: cfg.autonomy.auto_approve = True
 
     profile = {}
-    if args.profile:
-        with open(args.profile, "r", encoding="utf-8") as f:
+    profile_path = args.profile or ("profile.json" if os.path.exists("profile.json") else None)
+    if profile_path:
+        if not args.profile:
+            print("using ./profile.json")
+        with open(profile_path, "r", encoding="utf-8") as f:
             profile = json.load(f)
 
     if not os.path.exists(cfg.scope_path):
@@ -206,11 +214,28 @@ def cmd_oast(args) -> int:
 
 
 def cmd_init(args) -> int:
-    targets = {
-        "scope.yaml": _SCOPE_TEMPLATE,
-        "agent.yaml": _read_example("agent.yaml.example", _AGENT_TEMPLATE),
-        "profile.json": _read_example("target_profile.example.json", _PROFILE_TEMPLATE),
-    }
+    interactive = sys.stdin and sys.stdin.isatty() and not args.defaults
+    if interactive:
+        print("Let's set up a program (press Enter to accept the [default]).\n")
+        prog = input("  Program name            : ").strip() or "CHANGE ME"
+        hosts = input("  In-scope host(s)        [example.com,*.example.com]: ").strip() or "example.com,*.example.com"
+        start = input("  Start URL               [https://CHANGE-ME/]: ").strip() or "https://CHANGE-ME/"
+        brain = (input("  Brain (ollama/claude/openai) [ollama]: ").strip() or "ollama").lower()
+        host_list = [h.strip() for h in hosts.split(",") if h.strip()]
+        model = {"ollama": "qwen35-9b-256k:latest", "claude": "claude-opus-5",
+                 "openai": "gpt-4o"}.get(brain, "qwen35-9b-256k:latest")
+        targets = {
+            "scope.yaml": _fill_scope(prog, host_list),
+            "agent.yaml": _fill_agent(start, brain, model),
+            "profile.json": _fill_profile(start),
+        }
+    else:
+        targets = {
+            "scope.yaml": _SCOPE_TEMPLATE,
+            "agent.yaml": _read_example("agent.yaml.example", _AGENT_TEMPLATE),
+            "profile.json": _read_example("target_profile.example.json", _PROFILE_TEMPLATE),
+        }
+    print()
     for name, content in targets.items():
         if os.path.exists(name) and not args.force:
             print(f"  skip   {name} (exists; use --force to overwrite)")
@@ -218,7 +243,66 @@ def cmd_init(args) -> int:
         with open(name, "w", encoding="utf-8") as f:
             f.write(content)
         print(f"  wrote  {name}")
-    print("\nedit scope.yaml for YOUR authorized program, then: poch run --config agent.yaml --profile profile.json")
+    if not interactive:
+        print("\n  (edit scope.yaml + agent.yaml for YOUR program before running)")
+    print("\nnext: double-check scope.yaml, then run:  poch run")
+    return 0
+
+
+def cmd_demo(args) -> int:
+    import subprocess
+    _print_banner()
+    print("Running the agent end-to-end against a SAFE built-in target "
+          "(loopback mock, no config, no API key)...\n")
+    cmd = [sys.executable, os.path.join(ROOT, "selftest", "run_agent_selftest.py")]
+    if not args.no_tui:
+        cmd.append("--tui")
+    return subprocess.run(cmd).returncode
+
+
+def cmd_doctor(args) -> int:
+    import importlib.util as u
+    import shutil
+    _print_banner()
+    ok = "  [ok] "
+    warn = "  [--] "
+    print("environment:")
+    print(f"{ok}python {sys.version.split()[0]}")
+    for mod, note in [("rich", "nicer output + TUI"), ("httpx", "race-condition checks"),
+                      ("lxml", "crawler"), ("anthropic", "Claude brain"),
+                      ("openai", "OpenAI brain"), ("playwright", "SPA browser handoff")]:
+        present = u.find_spec(mod) is not None
+        tag = ok if present else warn
+        fix = "" if present else f"  -> pip install {mod}" + (" && playwright install chromium"
+                                                              if mod == "playwright" else "")
+        print(f"{tag}{mod:11} ({note}){fix}")
+
+    # local brain
+    reach = False
+    try:
+        import requests
+        requests.get("http://localhost:11434/api/tags", timeout=1.5)
+        reach = True
+    except Exception:
+        pass
+    print(f"{ok if reach else warn}ollama {'reachable' if reach else 'not reachable'} "
+          f"(http://localhost:11434)" + ("" if reach else "  -> start Ollama, or use --provider claude"))
+
+    # PATH / launcher
+    print("\nlauncher:")
+    on_path = shutil.which("poch")
+    if on_path:
+        print(f"{ok}`poch` is on PATH ({on_path})")
+    else:
+        print(f"{warn}bare `poch` is NOT on PATH")
+        print("       use  .\\poch <command>  (Windows) or  python poch.py <command>")
+        print("       or add Python's Scripts dir to PATH to enable the bare `poch` command")
+
+    # config files present?
+    print("\nproject:")
+    for f in ("scope.yaml", "agent.yaml", "profile.json"):
+        print(f"{ok if os.path.exists(f) else warn}{f}" +
+              ("" if os.path.exists(f) else "  -> run: poch init"))
     return 0
 
 
@@ -307,7 +391,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     ini = sub.add_parser("init", help="scaffold scope.yaml / agent.yaml / profile.json here")
     ini.add_argument("--force", action="store_true", help="overwrite existing files")
+    ini.add_argument("--defaults", action="store_true", help="skip prompts, write templates")
     ini.set_defaults(func=cmd_init)
+
+    dm = sub.add_parser("demo", help="run the agent against a safe built-in target (no config)")
+    dm.add_argument("--no-tui", dest="no_tui", action="store_true", help="plain output, no dashboard")
+    dm.set_defaults(func=cmd_demo)
+
+    dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
+    dr.set_defaults(func=cmd_doctor)
 
     sel = sub.add_parser("selftest", help="run the offline self-tests")
     sel.add_argument("suite", nargs="?", default="all",
@@ -324,6 +416,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         _print_banner()
+        print("getting started:")
+        print("  poch demo      see it work on a safe built-in target (no setup)")
+        print("  poch doctor    check your environment + setup")
+        print("  poch init      set up your program (scope + config), then just:")
+        print("  poch run       run the agent (auto-uses ./agent.yaml + ./profile.json)")
+        print("\n(on Windows use  .\\poch <command>  if the bare `poch` isn't found)\n")
         parser.print_help()
         return 0
     return args.func(args)
@@ -338,6 +436,37 @@ def _read_example(name, fallback):
         with open(path, "r", encoding="utf-8") as f:
             return f.read()
     return fallback
+
+
+def _fill_scope(program, hosts):
+    host_yaml = "\n".join(f'  - "{h}"' for h in hosts)
+    return (f'# AUTHORIZATION CONTRACT - generated by `poch init`. Verify before running.\n'
+            f'program: "{program}"\npolicy_url: ""\n'
+            f'authorization: >\n  Testing limited to the in-scope hosts below, '
+            f"within the program's rules.\n\n"
+            f"in_scope_hosts:\n{host_yaml}\n\nout_of_scope_hosts: []\n\n"
+            f"rules:\n  max_requests_per_second: 2\n  destructive_allowed: false\n\n"
+            f'test_accounts:\n  - id: "A"\n    note: "attacker account you own"\n'
+            f'  - id: "B"\n    note: "victim account you own"\n')
+
+
+def _fill_agent(start_url, provider, model):
+    return (f'goal: "Map the attack surface and safely test for access-control (IDOR) issues."\n'
+            f'start_url: "{start_url}"\nscope_path: "scope.yaml"\n'
+            f'evidence_dir: "evidence"\nstate_path: "evidence/state.db"\n'
+            f'llm:\n  provider: "{provider}"\n  model: "{model}"\n'
+            f'  base_url: "http://localhost:11434"\n'
+            f'limits:\n  max_steps: 40\nautonomy:\n  auto_approve: false\n')
+
+
+def _fill_profile(start_url):
+    return json.dumps({
+        "start_url": start_url,
+        "email_provider": "mock",
+        "register_spec": {"url": start_url.rstrip("/") + "/register", "method": "POST",
+                          "fields": {"email": "{email}", "password": "{password}"},
+                          "success_status": [200, 302]},
+    }, indent=2) + "\n"
 
 
 _SCOPE_TEMPLATE = """# AUTHORIZATION CONTRACT — fill this from the program's policy page.

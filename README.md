@@ -59,18 +59,25 @@ It spins up a deliberately-vulnerable loopback app, then the agent recons it, ma
 two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
 and writes `selftest/agent_evidence/report.md`.
 
-## Install
+## Quick start
+```bash
+python poch.py demo        # watch it confirm 4 bug classes on a safe built-in target
+python poch.py doctor      # check your setup (brain, deps, PATH)
+```
+On Windows you can use the bundled launcher — `.\poch demo`, `.\poch doctor` — no install, no PATH setup.
+
+## Install (optional)
 ```bash
 pip install -e .            # installs the `poch` command (+ requests/lxml/httpx/pyyaml)
 pip install -e ".[all]"     # also rich (TUI), anthropic/openai, playwright (SPA handoff)
 ```
-No install needed to try it — `python poch.py <command>` works straight from a clone.
+Not required — `python poch.py <command>` (or `.\poch <command>`) works straight from a clone.
 
 ## Run it for real (authorized targets only)
 ```bash
-poch init                           # scaffold scope.yaml + agent.yaml + profile.json
-# edit scope.yaml for YOUR program FIRST — nothing runs outside it
-poch run --config agent.yaml --profile profile.json --tui
+poch init                 # interactive: asks program name, hosts, start URL, brain
+# double-check scope.yaml — nothing runs outside it
+poch run --tui            # auto-uses ./agent.yaml + ./profile.json from init
 #   --yes                                   full-auto (skip approvals)
 #   --provider claude --model claude-opus-5   stronger brain (set ANTHROPIC_API_KEY)
 ```
@@ -78,18 +85,20 @@ Or try a legal practice target right now — see [`templates/`](templates/) (OWA
 
 ## CLI (`poch`)
 ```
-poch run        run the autonomous agent against an authorized target
+poch demo       run the agent on a safe built-in target — zero setup
+poch doctor     check environment + setup and suggest fixes
+poch init       set up a program (scope + config), interactively
+poch run        run the autonomous agent (auto-uses ./agent.yaml + ./profile.json)
 poch recon      map a target's attack surface (crawl only)
 poch report     build the Markdown report from an evidence dir
 poch scope      validate and show what a scope.yaml allows / blocks
 poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
-poch init       scaffold scope.yaml / agent.yaml / profile.json here
 poch selftest   run the offline self-tests (all | agent | features | advanced)
 poch version    show version + environment
 ```
-`poch <command> -h` for options. (On Windows, if the bare `poch` isn't found, add Python's
-`Scripts` dir to PATH, or just use `python poch.py`.)
+`poch <command> -h` for options. On Windows use `.\poch <command>` (bundled launcher) if the
+bare `poch` isn't on PATH — or `python poch.py <command>`.
 
 > The agent **cannot test anything `scope.yaml` doesn't authorize.** Autonomy changes
 > what it *decides*, never what it's *allowed to touch*.
