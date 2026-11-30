@@ -59,9 +59,10 @@ CREATE TABLE IF NOT EXISTS notes (
 
 
 class State:
-    def __init__(self, path: str):
+    def __init__(self, path: str, persist_credentials: bool = False):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.path = path
+        self.persist_credentials = persist_credentials
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -82,12 +83,19 @@ class State:
 
     # -- identities / sessions -------------------------------------------- #
     def add_identity(self, label, email="", password="", status="new", notes=""):
+        # The live session keeps real creds in memory; the DB copy is just a record,
+        # so redact it by default to avoid leaving plaintext secrets on disk.
+        if not self.persist_credentials:
+            password = "<redacted>" if password else ""
         self.db.execute(
             "INSERT OR REPLACE INTO identities(label,email,password,status,notes,ts) VALUES(?,?,?,?,?,?)",
             (label, email, password, status, notes, _now()))
         self.db.commit()
 
     def set_session(self, label, identity, cookies: dict, headers: dict):
+        if not self.persist_credentials:
+            cookies = {"_redacted": len(cookies)}
+            headers = {"_redacted": len(headers)}
         self.db.execute(
             "INSERT OR REPLACE INTO sessions(label,identity,cookies,headers,ts) VALUES(?,?,?,?,?)",
             (label, identity, json.dumps(cookies), json.dumps(headers), _now()))

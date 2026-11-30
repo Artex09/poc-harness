@@ -42,6 +42,7 @@ def run(guard, evidence_dir, target, concurrency=30, cookies=None, headers=None)
     method = target.get("method", "POST").upper()
     guard.check(url, method)                       # scope gate before the burst
     n = min(int(concurrency), 100)
+    guard.gate(n, throttle=False)                  # reserve the burst against the per-target budget
     statuses, bodies = asyncio.run(_burst(method, url, n, cookies or {}, headers or {}))
 
     marker = target.get("success_marker", "")

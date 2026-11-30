@@ -113,7 +113,8 @@ class AccountManager:
         self.identities[label] = ident
         self.state.set_session(label, label, dict(sess.s.cookies),
                                {k: v for k, v in sess.s.headers.items()})
-        self.state.note(f"identity:{label}", {"email": email, "mailbox_token": box.token})
+        token = box.token if getattr(self.state, "persist_credentials", False) else "<redacted>"
+        self.state.note(f"identity:{label}", {"email": email, "mailbox_token": token})
         return ident
 
     def get(self, label) -> Identity | None:

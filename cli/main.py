@@ -94,6 +94,8 @@ def cmd_run(args) -> int:
     _print_banner()
     print(f"  program : {cfg.scope_path}")
     print(f"  brain   : {cfg.llm.provider} / {cfg.llm.model}")
+    if cfg.llm.provider in ("claude", "openai"):
+        print(f"  note    : cloud brain — target response data is sent to this provider")
     print(f"  goal    : {cfg.goal}")
     print(f"  autonomy: {'FULL-AUTO' if cfg.autonomy.auto_approve else 'human-in-the-loop'}\n")
 
@@ -312,6 +314,7 @@ def cmd_selftest(args) -> int:
         "agent": "run_agent_selftest.py",
         "features": "run_features_selftest.py",
         "advanced": "run_advanced_selftest.py",
+        "security": "run_security_selftest.py",
     }
     which = list(suites) if args.suite == "all" else [args.suite]
     rc = 0
@@ -321,6 +324,22 @@ def cmd_selftest(args) -> int:
         rc = rc or r.returncode
     print("\n" + ("ALL SUITES PASSED" if rc == 0 else "SOME SUITES FAILED"))
     return rc
+
+
+def cmd_clean(args) -> int:
+    import shutil
+    d = args.evidence_dir
+    if not os.path.exists(d):
+        print(f"nothing to clean: {d} does not exist")
+        return 0
+    if not args.yes and sys.stdin and sys.stdin.isatty():
+        ans = input(f"delete '{d}' (captured traffic, state DB, report)? [y/N] ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("aborted.")
+            return 1
+    shutil.rmtree(d)
+    print(f"removed {d}")
+    return 0
 
 
 def cmd_version(args) -> int:
@@ -401,9 +420,14 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
     dr.set_defaults(func=cmd_doctor)
 
+    cl = sub.add_parser("clean", help="delete an evidence directory (traffic, state, report)")
+    cl.add_argument("evidence_dir", nargs="?", default="evidence")
+    cl.add_argument("--yes", action="store_true", help="don't prompt")
+    cl.set_defaults(func=cmd_clean)
+
     sel = sub.add_parser("selftest", help="run the offline self-tests")
     sel.add_argument("suite", nargs="?", default="all",
-                     choices=["all", "agent", "features", "advanced"])
+                     choices=["all", "agent", "features", "advanced", "security"])
     sel.set_defaults(func=cmd_selftest)
 
     v = sub.add_parser("version", help="show version + environment")

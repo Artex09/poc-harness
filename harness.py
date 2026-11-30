@@ -20,6 +20,8 @@ import datetime as dt
 import fnmatch
 import json
 import os
+import re
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -27,6 +29,46 @@ import requests
 import yaml
 
 REDACT_HEADERS = {"cookie", "authorization", "x-api-key", "x-auth-token", "set-cookie"}
+
+# Keys whose VALUES are secrets — scrubbed from logged bodies/URLs when enabled.
+_SECRET_KEY = (r"pass(?:word|wd)?|pwd|token|secret|api[_-]?key|access[_-]?token|"
+               r"refresh[_-]?token|auth|authorization|session|sid|otp|client[_-]?secret|"
+               r"signature|private[_-]?key")
+_KV_QUERY = re.compile(rf"(?i)\b({_SECRET_KEY})=([^&\s\"']+)")
+_KV_JSON = re.compile(rf"(?i)(\"(?:{_SECRET_KEY})\"\s*:\s*)\"[^\"]*\"")
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
+
+
+def scrub_secrets(text: str) -> str:
+    """Replace secret-looking values (passwords, tokens, JWTs) with <redacted>,
+    leaving the rest of the body/URL intact so the evidence is still useful."""
+    if not text:
+        return text
+    text = _KV_QUERY.sub(r"\1=<redacted>", text)
+    text = _KV_JSON.sub(r'\1"<redacted>"', text)
+    text = _JWT.sub("<redacted-jwt>", text)
+    text = _BEARER.sub("Bearer <redacted>", text)
+    return text
+
+
+class EvidencePolicy:
+    """Controls what the evidence logger keeps. Defaults are safe-but-useful:
+    secrets scrubbed, bodies kept (so the PoC is reproducible), snippet capped."""
+    def __init__(self, scrub_secrets: bool = True, log_bodies: bool = True,
+                 max_snippet: int = 2000):
+        self.scrub_secrets = scrub_secrets
+        self.log_bodies = log_bodies
+        self.max_snippet = max_snippet
+
+    def body(self, text: str) -> str:
+        if not self.log_bodies:
+            return "<omitted>"
+        text = (text or "")[: self.max_snippet]
+        return scrub_secrets(text) if self.scrub_secrets else text
+
+    def url(self, u: str) -> str:
+        return scrub_secrets(u) if self.scrub_secrets else u
 
 
 class ScopeViolation(Exception):
@@ -44,31 +86,63 @@ class ScopeGuard:
         self.program = cfg.get("program", "UNKNOWN PROGRAM")
         self.in_scope = [h.lower() for h in (cfg.get("in_scope_hosts") or [])]
         self.out_scope = [h.lower() for h in (cfg.get("out_of_scope_hosts") or [])]
+        self.out_paths = list(cfg.get("out_of_scope_paths") or [])   # fnmatch on URL path
         rules = cfg.get("rules") or {}
         self.max_rps = float(rules.get("max_requests_per_second", 2))
         self.destructive_allowed = bool(rules.get("destructive_allowed", False))
+        # Shared, per-TARGET budget/throttle across every GuardedSession using this guard.
+        self.max_requests = int(rules.get("max_requests", 0))        # 0 = unlimited; set from config
+        self._rlock = threading.Lock()
+        self._last_req = 0.0
+        self._count = 0
+        self.evidence = EvidencePolicy()                             # overridden from config at run time
         if not self.in_scope:
             raise ScopeViolation("scope.yaml lists no in_scope_hosts — refusing to run.")
 
+    def _host_match(self, host, hostport, patterns):
+        return any(fnmatch.fnmatch(host, p) or fnmatch.fnmatch(hostport, p) for p in patterns)
+
     def check(self, url: str, method: str) -> None:
-        host = (urlparse(url).hostname or "").lower()
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
         if not host:
             raise ScopeViolation(f"Could not parse a host from URL: {url!r}")
-        for pat in self.out_scope:
-            if fnmatch.fnmatch(host, pat):
+        hostport = f"{host}:{parsed.port}" if parsed.port else host
+        path = parsed.path or "/"
+
+        if self._host_match(host, hostport, self.out_scope):
+            raise ScopeViolation(f"BLOCKED: {hostport} is OUT-OF-SCOPE for {self.program}.")
+        for pat in self.out_paths:
+            if fnmatch.fnmatch(path, pat):
                 raise ScopeViolation(
-                    f"BLOCKED: {host} matches OUT-OF-SCOPE pattern '{pat}' for {self.program}."
-                )
-        if not any(fnmatch.fnmatch(host, pat) for pat in self.in_scope):
+                    f"BLOCKED: path {path!r} matches out-of-scope pattern '{pat}'.")
+        if not self._host_match(host, hostport, self.in_scope):
             raise ScopeViolation(
-                f"BLOCKED: {host} is not in scope for {self.program}. "
-                f"Add it to scope.yaml only if the program authorizes it."
-            )
+                f"BLOCKED: {hostport} is not in scope for {self.program}. "
+                f"Add it to scope.yaml only if the program authorizes it.")
         if method.upper() in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
             raise ScopeViolation(
                 f"BLOCKED: {method} is destructive and destructive_allowed is false. "
-                f"Prove the bug read-only, or enable it deliberately in scope.yaml."
-            )
+                f"Prove the bug read-only, or enable it deliberately in scope.yaml.")
+
+    def gate(self, n: int = 1, throttle: bool = True) -> None:
+        """Shared rate-limit + request-budget across ALL sessions on this target.
+        Call once per request (n=1) or reserve a burst (n>1, throttle=False)."""
+        with self._rlock:
+            if self.max_requests and self._count + n > self.max_requests:
+                raise ScopeViolation(
+                    f"BLOCKED: per-target request budget of {self.max_requests} reached "
+                    f"({self._count} sent). Raise `max_requests` deliberately if needed.")
+            self._count += n
+            if throttle and self.max_rps:
+                wait = (1.0 / self.max_rps) - (time.time() - self._last_req)
+                if wait > 0:
+                    time.sleep(wait)
+                self._last_req = time.time()
+
+    @property
+    def requests_made(self) -> int:
+        return self._count
 
 
 def _redact(headers: dict) -> dict:
@@ -100,16 +174,9 @@ class GuardedSession:
         self._last = 0.0
         os.makedirs(evidence_dir, exist_ok=True)
 
-    def _throttle(self) -> None:
-        gap = 1.0 / self.guard.max_rps
-        wait = gap - (time.time() - self._last)
-        if wait > 0:
-            time.sleep(wait)
-        self._last = time.time()
-
     def request(self, method: str, url: str, **kw) -> requests.Response:
         self.guard.check(url, method)          # scope gate FIRST
-        self._throttle()
+        self.guard.gate()                      # shared per-target rate limit + budget
         kw.setdefault("timeout", 30)
         kw.setdefault("allow_redirects", False)
         resp = self.s.request(method, url, **kw)
@@ -127,17 +194,18 @@ class GuardedSession:
 
     def _log(self, resp: requests.Response) -> None:
         req = resp.request
+        pol = getattr(self.guard, "evidence", None) or EvidencePolicy()
         entry = {
             "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
             "label": self.label,
             "method": req.method,
-            "url": req.url,
+            "url": pol.url(req.url),
             "req_headers": _redact(dict(req.headers)),
-            "req_body": _safe_body(req.body),
+            "req_body": pol.body(_safe_body(req.body)),
             "status": resp.status_code,
             "resp_headers": _redact(dict(resp.headers)),
             "resp_len": len(resp.content),
-            "resp_snippet": resp.text[:2000],
+            "resp_snippet": pol.body(resp.text),
         }
         with open(os.path.join(self.evidence_dir, "evidence.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")

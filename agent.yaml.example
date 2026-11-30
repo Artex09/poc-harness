@@ -43,3 +43,14 @@ oast:
   public_base: ""           # EXTERNAL targets can't reach localhost — set this to a
                             # tunnel (ngrok/cloudflared) or collaborator URL that reaches here.
 
+evidence:
+  scrub_secrets: true       # redact passwords/tokens/JWTs from logged bodies + URLs
+  log_bodies: true          # false = don't store request/response bodies at all
+  max_snippet: 2000         # cap on stored body/response length
+  persist_credentials: false  # true = store test-account password/session in the state DB
+
+# NB: port + path scoping live in scope.yaml, not here. In scope.yaml you can write
+#   in_scope_hosts: ["app.example.com:8443"]     # a host:port pattern enforces the port
+#   out_of_scope_paths: ["/admin/*", "/billing*"]  # fnmatch paths the agent must never touch
+# `limits.max_requests` (above) is now enforced as a shared per-target budget.
+

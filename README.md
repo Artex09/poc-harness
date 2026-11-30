@@ -46,21 +46,23 @@ Every design decision here is anti-ban:
 
 ## Limits & honest caveats
 Real talk, so you can make an informed call before pointing this at a program:
-- **Scope is host-level.** `ScopeGuard` matches hostname, not port or path. If a program
-  scopes you to a specific port/path, add explicit `out_of_scope_hosts` and review traffic —
-  don't rely on the guard alone.
-- **Not purely read-only.** `GET`/`POST` are allowed; `check_business_logic` and the race
-  test send `POST`, and **`check_race_condition` fires a concurrent burst that bypasses the
-  polite rate limit** (that's the test). Those tools are gated behind human approval by default.
-- **The rate limit is per-session**, so multiple identities can collectively exceed it. The
-  `max_requests` budget is not yet enforced. Keep concurrency modest on sensitive targets.
-- **Evidence contains sensitive data.** `evidence.jsonl` stores full URLs, request bodies, and
-  response snippets (only `Cookie`/`Authorization`-type headers are redacted). The agent's own
-  test-account password and session live in a local SQLite file. Treat the evidence dir as
-  secret and don't commit it (the `.gitignore` already excludes it).
-- **A cloud brain sees target data.** With `--provider claude|openai`, response snippets and
-  headers are sent to that provider as the agent reasons. Use the local Ollama brain if the
-  target's data must not leave your machine.
+- **Scope defaults to host-level, but can go finer.** `ScopeGuard` matches hostname by default
+  (any port, any path). Scope a port with a `host:port` pattern in `in_scope_hosts`, and block
+  paths with `out_of_scope_paths` (fnmatch) in `scope.yaml`.
+- **Not purely read-only.** `GET`/`POST` are allowed; `check_business_logic` and the race test
+  send `POST`, and **`check_race_condition` fires a concurrent burst that intentionally skips the
+  polite throttle** (that's the test — it still counts against the budget). Those tools, and the
+  low-level `http_request`, are gated behind human approval by default.
+- **Rate + budget are now shared per-target.** The rate limit and the `max_requests` budget are
+  enforced across *all* identities on one target (not per-session), so multiple accounts can't
+  collectively outrun them.
+- **Evidence is scrubbed but still sensitive.** Logged bodies/URLs have passwords, tokens, and
+  JWTs redacted by default (`evidence.scrub_secrets`; set `log_bodies: false` to drop bodies
+  entirely). Test-account passwords/sessions are **not** written to the state DB unless you set
+  `persist_credentials: true`. Still treat the evidence dir as secret; wipe it with `poch clean`.
+- **A cloud brain sees target data.** With `--provider claude|openai`, response data is sent to
+  that provider as the agent reasons (the run prints a notice). Use the local Ollama brain to
+  keep target data on your machine.
 - **Browser navigation is scope-checked** at each URL it visits, but a page it loads can still
   trigger its own cross-origin requests (normal browser behavior) that the guard doesn't gate.
 
@@ -117,7 +119,8 @@ poch report     build the Markdown report from an evidence dir
 poch scope      validate and show what a scope.yaml allows / blocks
 poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
-poch selftest   run the offline self-tests (all | agent | features | advanced)
+poch clean      delete an evidence directory (captured traffic, state, report)
+poch selftest   run the offline self-tests (all | agent | features | advanced | security)
 poch version    show version + environment
 ```
 `poch <command> -h` for options. On Windows use `.\poch <command>` (bundled launcher) if the

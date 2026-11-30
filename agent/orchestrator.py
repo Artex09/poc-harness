@@ -67,7 +67,13 @@ class Orchestrator:
                  observer=None):
         self.cfg = config
         self.guard = load_scope(config.scope_path)
-        self.state = State(config.state_path)
+        # Apply engine config to the shared guard: per-target budget + evidence policy.
+        from harness import EvidencePolicy
+        self.guard.max_requests = int(config.limits.max_requests)
+        self.guard.evidence = EvidencePolicy(config.evidence.scrub_secrets,
+                                             config.evidence.log_bodies,
+                                             config.evidence.max_snippet)
+        self.state = State(config.state_path, persist_credentials=config.evidence.persist_credentials)
         self.llm = build_llm(config.llm, scripted=scripted)
         self.toolbox = build_toolbox()
         self.perms = PermissionManager(config.autonomy, self.state)

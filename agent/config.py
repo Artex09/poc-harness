@@ -39,9 +39,17 @@ class AutonomyConfig:
     # Tools that always need a human yes before they run (destructive-ish / noisy).
     require_approval_for: list = field(default_factory=lambda: [
         "create_identity", "check_reflected_xss", "check_blind_oast", "browser_handoff",
-        "check_race_condition", "check_deserialization", "run_attack_chain",
+        "check_race_condition", "check_deserialization", "run_attack_chain", "http_request",
     ])
     auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
+
+
+@dataclass
+class EvidenceConfig:
+    scrub_secrets: bool = True        # redact passwords/tokens/JWTs from logged bodies+URLs
+    log_bodies: bool = True           # False = don't store request/response bodies at all
+    max_snippet: int = 2000           # cap on stored body/response length
+    persist_credentials: bool = False  # store test-account password/session in the state DB
 
 
 @dataclass
@@ -71,6 +79,7 @@ class Config:
     autonomy: AutonomyConfig = field(default_factory=AutonomyConfig)
     services: ServicesConfig = field(default_factory=ServicesConfig)
     oast: OASTConfig = field(default_factory=OASTConfig)
+    evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -88,7 +97,7 @@ class Config:
 
         for section, dc in (("llm", cfg.llm), ("limits", cfg.limits),
                             ("autonomy", cfg.autonomy), ("services", cfg.services),
-                            ("oast", cfg.oast)):
+                            ("oast", cfg.oast), ("evidence", cfg.evidence)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)
