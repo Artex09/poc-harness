@@ -1,11 +1,12 @@
 # poc-harness — the polite AI bug-bounty hunter 🕵️
 
-**An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — engineered to not get you banned.**
+**An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — engineered to minimize ban risk.**
 
 Most "AI hacking" tools are noisy scanners that hammer production, hallucinate
 findings, and get your HackerOne/Bugcrowd account suspended. poc-harness is the
-opposite: a scope-locked, read-only, rate-limited agent that proves a vulnerability
+opposite: a scope-gated, mostly read-only, rate-limited agent that proves a vulnerability
 the way a triager wants to see it — with the raw request/response — and stops.
+It is a careful tool, not a magic shield — read **[Limits & honest caveats](#limits--honest-caveats)** before you point it at anything.
 
 ```text
 ┌───────────────────────────── AUTONOMOUS PENTEST AGENT ─────────────────────────────┐
@@ -29,17 +30,39 @@ the way a triager wants to see it — with the raw request/response — and stop
 Bug hunters are rightly terrified of automated tools torching their reputation.
 Every design decision here is anti-ban:
 
-1. **One `scope.yaml` per program.** Every request is checked against it *before it
-   leaves your machine*. Off-scope host → hard block. It is physically unable to
-   wander off-target. This is the whole ballgame.
-2. **Read-only by default.** `DELETE/PUT/PATCH` are blocked. Impact is *demonstrated*,
-   not *maximized*. No mass create/modify/delete to "prove" a bug.
+1. **One `scope.yaml` per program.** Every HTTP request the agent makes is checked
+   against it *before it leaves your machine*. Off-scope **host** → hard block. Scope
+   is matched by host (not port/path) — see caveats.
+2. **Read-only for destructive verbs.** `DELETE/PUT/PATCH` are blocked by default.
+   `GET`/`POST` are allowed (login, and the business-logic/race checks use POST), so
+   it's not *purely* read-only — impact is *demonstrated*, not *maximized*. No mass
+   create/modify/delete to "prove" a bug.
 3. **Polite rate limiting.** One clean request that proves the bug beats a thousand
    noisy ones. No scanner storm against prod.
 4. **Automatic token redaction.** Your `Cookie`/`Authorization` never land in a report.
 5. **Human-in-the-loop.** Sensitive actions (account creation, payload sends) ask first,
    unless you opt into full-auto.
 6. **Evidence-based.** Nothing is a "finding" until a check *confirms* it. No hallucinated CVEs.
+
+## Limits & honest caveats
+Real talk, so you can make an informed call before pointing this at a program:
+- **Scope is host-level.** `ScopeGuard` matches hostname, not port or path. If a program
+  scopes you to a specific port/path, add explicit `out_of_scope_hosts` and review traffic —
+  don't rely on the guard alone.
+- **Not purely read-only.** `GET`/`POST` are allowed; `check_business_logic` and the race
+  test send `POST`, and **`check_race_condition` fires a concurrent burst that bypasses the
+  polite rate limit** (that's the test). Those tools are gated behind human approval by default.
+- **The rate limit is per-session**, so multiple identities can collectively exceed it. The
+  `max_requests` budget is not yet enforced. Keep concurrency modest on sensitive targets.
+- **Evidence contains sensitive data.** `evidence.jsonl` stores full URLs, request bodies, and
+  response snippets (only `Cookie`/`Authorization`-type headers are redacted). The agent's own
+  test-account password and session live in a local SQLite file. Treat the evidence dir as
+  secret and don't commit it (the `.gitignore` already excludes it).
+- **A cloud brain sees target data.** With `--provider claude|openai`, response snippets and
+  headers are sent to that provider as the agent reasons. Use the local Ollama brain if the
+  target's data must not leave your machine.
+- **Browser navigation is scope-checked** at each URL it visits, but a page it loads can still
+  trigger its own cross-origin requests (normal browser behavior) that the guard doesn't gate.
 
 ## What it does
 - **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.

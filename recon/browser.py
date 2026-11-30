@@ -86,7 +86,10 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                   settle_ms: int = 800, stealth: bool = True,
                   wait_networkidle: bool = True,
                   inject_cookies: list[dict] | None = None,
-                  inject_local_storage: dict | None = None) -> dict:
+                  inject_local_storage: dict | None = None,
+                  guard=None) -> dict:
+    """If `guard` (a ScopeGuard) is passed, every navigation URL is scope-checked
+    before the browser visits it — so the browser can't be steered off-target."""
     """
     Run a small action script in a real browser and return the auth state.
 
@@ -106,6 +109,10 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
     """
     _require()
     goto_wait = "networkidle" if wait_networkidle else "load"
+    def _nav(page, url):
+        if guard is not None:
+            guard.check(url, "GET")          # scope gate before the browser leaves for `url`
+        page.goto(url, wait_until=goto_wait)
     result = {"origin": "", "cookies": [], "local_storage": {}}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
@@ -120,11 +127,11 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
             page.add_init_script(
                 "(() => { const d=%s; for (const k in d) localStorage.setItem(k, d[k]); })()"
                 % _json_js(inject_local_storage))
-        page.goto(start_url, wait_until=goto_wait)
+        _nav(page, start_url)
         for act in actions:
             (k, v), = act.items()
             if k == "goto":
-                page.goto(v, wait_until=goto_wait)
+                _nav(page, v)
             elif k == "fill":
                 page.fill(v[0], v[1])
             elif k == "click":

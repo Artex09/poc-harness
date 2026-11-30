@@ -122,10 +122,14 @@ def _h_browser_handoff(ctx: Context, label: str, start_url: str, actions: list,
                        auth_header_from: str | None = None) -> dict:
     """Log in with a real browser (JS/SPA), then bind the auth to a fast GuardedSession."""
     from recon import browser
+    from harness import ScopeViolation
     if not browser.PLAYWRIGHT_AVAILABLE:
         return {"ok": False, "error": "Playwright not installed. "
                 "Run: pip install playwright && playwright install chromium"}
-    state = browser.browser_login(start_url, actions)
+    try:
+        state = browser.browser_login(start_url, actions, guard=ctx.guard)
+    except ScopeViolation as e:
+        return {"ok": False, "error": f"scope: {e}"}
     ident = ctx.accounts.get(label) or ctx.accounts.anonymous(label)
     summary = browser.apply_to_session(ident.session, state["origin"], state["cookies"],
                                        state.get("local_storage"), auth_header_from)
