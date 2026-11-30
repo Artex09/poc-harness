@@ -1,0 +1,37 @@
+# ==========================================================================
+# ENGINE CONFIG for the autonomous agent.  Copy to agent.yaml and edit.
+# This file tunes the BRAIN and the LIMITS. It can NEVER widen scope —
+# authorization lives only in scope.yaml.
+#   python -m agent.cli --config agent.yaml
+# ==========================================================================
+
+goal: "Map the attack surface and safely test for access-control (IDOR/BOLA) issues."
+start_url: "https://YOUR-AUTHORIZED-TARGET/"   # recon begins here
+scope_path: "scope.yaml"                       # the authorization contract (sacred)
+evidence_dir: "evidence"
+state_path: "evidence/state.db"
+
+llm:
+  provider: "ollama"              # ollama | claude | openai | scripted
+  model: "qwen35-9b-256k:latest"  # local, free, tools+256k ctx. Or: claude-opus-5
+  base_url: "http://localhost:11434"
+  api_key_env: ""                 # ANTHROPIC_API_KEY (claude) / OPENAI_API_KEY (openai)
+  temperature: 0.1
+  max_tokens: 1024
+  num_ctx: 32768                  # Ollama context window
+
+limits:
+  max_steps: 40                   # hard cap on agent iterations
+  max_requests: 400               # (reserved) total HTTP request ceiling
+  wall_clock_seconds: 1800        # overall time budget
+
+autonomy:
+  auto_approve: false             # false = ask before sensitive actions (human-in-the-loop)
+  require_approval_for:           # tools that need an explicit human 'yes'
+    - create_identity
+    - check_reflected_xss
+
+services:
+  # Utility services the IDENTITY layer may contact (NOT the target). Temp-email
+  # is test infrastructure and sits outside the target Scope Guard by design.
+  tempmail_api: "https://api.mail.tm"

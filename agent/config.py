@@ -1,0 +1,95 @@
+"""
+Engine configuration for the agent.
+
+Kept separate from scope.yaml on purpose:
+  - scope.yaml      = the AUTHORIZATION CONTRACT (what you may touch). Sacred.
+  - agent.yaml      = the ENGINE settings (which brain, how fast, how autonomous).
+
+Load order for any field: explicit arg > environment variable > agent.yaml > default.
+Nothing here can widen scope; scope is enforced only by harness.ScopeGuard.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field, asdict
+
+import yaml
+
+
+@dataclass
+class LLMConfig:
+    provider: str = "ollama"          # ollama | claude | openai | scripted
+    model: str = "qwen35-9b-256k:latest"
+    base_url: str = "http://localhost:11434"
+    api_key_env: str = ""             # e.g. ANTHROPIC_API_KEY / OPENAI_API_KEY
+    temperature: float = 0.1
+    max_tokens: int = 1024
+    num_ctx: int = 32768              # Ollama context window override
+
+
+@dataclass
+class LimitsConfig:
+    max_steps: int = 40               # hard cap on agent iterations
+    max_requests: int = 400           # hard cap on total HTTP requests
+    wall_clock_seconds: int = 1800    # overall time budget
+
+
+@dataclass
+class AutonomyConfig:
+    # Tools that always need a human yes before they run (destructive-ish / noisy).
+    require_approval_for: list = field(default_factory=lambda: [
+        "create_identity", "check_reflected_xss",
+    ])
+    auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
+
+
+@dataclass
+class ServicesConfig:
+    # Utility services the IDENTITY layer may contact (NOT the target).
+    # These bypass the target Scope Guard by design, because a temp-email
+    # inbox is infrastructure, not the thing under test. Keep the list tiny.
+    tempmail_api: str = "https://api.mail.tm"
+
+
+@dataclass
+class Config:
+    goal: str = "Explore the target, map its attack surface, and safely test for access-control (IDOR) issues."
+    start_url: str = ""
+    scope_path: str = "scope.yaml"
+    evidence_dir: str = "evidence"
+    state_path: str = "evidence/state.db"
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
+    autonomy: AutonomyConfig = field(default_factory=AutonomyConfig)
+    services: ServicesConfig = field(default_factory=ServicesConfig)
+
+    @staticmethod
+    def load(path: str | None = None) -> "Config":
+        raw: dict = {}
+        if path and os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                raw = yaml.safe_load(f) or {}
+
+        cfg = Config()
+        cfg.goal = raw.get("goal", cfg.goal)
+        cfg.start_url = raw.get("start_url", cfg.start_url)
+        cfg.scope_path = raw.get("scope_path", cfg.scope_path)
+        cfg.evidence_dir = raw.get("evidence_dir", cfg.evidence_dir)
+        cfg.state_path = raw.get("state_path", cfg.state_path)
+
+        for section, dc in (("llm", cfg.llm), ("limits", cfg.limits),
+                            ("autonomy", cfg.autonomy), ("services", cfg.services)):
+            for k, v in (raw.get(section) or {}).items():
+                if hasattr(dc, k):
+                    setattr(dc, k, v)
+
+        # Environment overrides (handy for CI / quick swaps).
+        cfg.llm.provider = os.getenv("AGENT_LLM_PROVIDER", cfg.llm.provider)
+        cfg.llm.model = os.getenv("AGENT_LLM_MODEL", cfg.llm.model)
+        cfg.llm.base_url = os.getenv("AGENT_LLM_BASE_URL", cfg.llm.base_url)
+        if os.getenv("AGENT_AUTO_APPROVE"):
+            cfg.autonomy.auto_approve = os.getenv("AGENT_AUTO_APPROVE") == "1"
+        return cfg
+
+    def to_dict(self) -> dict:
+        return asdict(self)

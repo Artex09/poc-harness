@@ -1,0 +1,22 @@
+{
+  "_comment": "Target-specific flow hints the agent can't guess from a black box. All optional; the agent can also discover/supply these at runtime. Copy, edit, pass with --profile.",
+
+  "start_url": "https://YOUR-AUTHORIZED-TARGET/",
+
+  "email_provider": "mailtm",
+  "_email_provider_note": "mailtm = real disposable inbox (needs network to api.mail.tm). mock = no email, for targets that don't verify.",
+
+  "register_spec": {
+    "url": "https://YOUR-AUTHORIZED-TARGET/api/register",
+    "method": "POST",
+    "fields": { "email": "{email}", "password": "{password}", "name": "qa-{rand}" },
+    "success_status": [200, 201, 302]
+  },
+
+  "login_spec": {
+    "url": "https://YOUR-AUTHORIZED-TARGET/api/login",
+    "method": "POST",
+    "fields": { "email": "{email}", "password": "{password}" },
+    "success_status": [200, 302]
+  }
+}

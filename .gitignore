@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+agent.yaml
+profile.json
+evidence/
+selftest/agent_evidence/
+*.db
+.env

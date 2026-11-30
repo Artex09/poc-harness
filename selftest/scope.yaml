@@ -1,0 +1,8 @@
+program: "LOCAL SELFTEST (loopback only)"
+authorization: "Deliberately-vulnerable mock on 127.0.0.1 owned by the tester."
+in_scope_hosts:
+  - "127.0.0.1"
+out_of_scope_hosts: []
+rules:
+  max_requests_per_second: 50
+  destructive_allowed: false

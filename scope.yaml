@@ -1,0 +1,31 @@
+# ==========================================================================
+# AUTHORIZATION CONTRACT  —  fill this in from the program's policy page.
+# The harness refuses to send a single request until this is correct.
+# One file per program. Never test a host that isn't listed here.
+# ==========================================================================
+program: "Ibotta (Bugcrowd)"
+policy_url: "https://bugcrowd.com/ibotta"
+authorization: >
+  Public bug bounty program. Testing limited to the in-scope hosts below,
+  within the program's stated rules of engagement.
+
+# Only these hosts may be contacted. Wildcards allowed (fnmatch style).
+in_scope_hosts:
+  - "ibotta.com"
+  - "*.ibotta.com"
+
+# Explicit denies win over in-scope. Put program-excluded assets here.
+out_of_scope_hosts:
+  - "blog.ibotta.com"
+  - "careers.ibotta.com"
+
+rules:
+  max_requests_per_second: 2      # be a polite guest; avoid looking like an attack
+  destructive_allowed: false      # blocks DELETE/PUT/PATCH unless you flip this on purpose
+
+# Accounts YOU own, used to prove cross-account bugs without touching real users.
+test_accounts:
+  - id: "A"
+    note: "attacker account — the session that should NOT see B's data"
+  - id: "B"
+    note: "victim account — an object owned here is the ground-truth target"
