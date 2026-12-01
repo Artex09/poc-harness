@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 - **CI** (`.github/workflows/ci.yml`): runs every self-test suite on a *minimal*
   install (base deps only, no optional extras) across Linux + Windows and Python
@@ -22,6 +24,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Race-burst evidence**: the concurrent race-condition burst now records each
   request as evidence (shared `harness.http_evidence_entry` / `write_evidence`,
   secret-scrubbed), in addition to counting against the shared budget.
+- **Real Playwright integration test** (`selftest/run_browser_integration.py`,
+  `poch selftest browser`): launches headless Chromium against a loopback page that
+  pulls in out-of-scope subresources/XHR plus an in-scope endpoint that 302-redirects
+  off-host, and asserts the interceptor aborts every out-of-scope request (including
+  the redirect hop) while in-scope resources load. A dedicated CI job runs it with a
+  browser installed; `POCH_REQUIRE_BROWSER=1` turns a missing browser into a failure
+  there rather than a skip.
 
 ### Fixed
 - **Installed-package bug (B3)**: `poch demo` and `poch selftest` shelled out to a
@@ -38,6 +47,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   method-gated.
 - README caveats updated: browser is now fully scope-gated, email verification is
   not automated, and cloud-brain data exposure is spelled out.
+- Version bumped to **0.4.0**. Corrected remaining over-claims: the CLI banner and
+  package description no longer say "read-only" / "won't get you banned" — the agent
+  sends `POST` and an intentional race burst, so it is *non-destructive by default*,
+  not read-only, and nothing can guarantee you won't be banned.
 
 ## [0.3.0] - 2026-11-30
 
@@ -72,6 +85,7 @@ Initial PoC-validation harness.
 - Evidence capture with header redaction, `report.py`, and a loopback self-test
   against a deliberately-vulnerable mock target.
 
-[Unreleased]: https://github.com/Artex09/poc-harness/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Artex09/poc-harness/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Artex09/poc-harness/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Artex09/poc-harness/releases/tag/v0.3.0
 [0.1.0]: https://github.com/Artex09/poc-harness/releases/tag/v0.1.0

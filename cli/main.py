@@ -33,7 +33,7 @@ BANNER = r"""
   ___  ___  ___   _  _ __ _ _ _ _  ___ ______
  | _ \/ _ \/ __| | || / _` | '_| ' \/ -_|_-<_-<
  |  _/\___/\__|  |_||_\__,_|_| |_||_\___/__/__/   poc-harness {ver}
- |_|   the polite AI bug-bounty hunter | scope-locked | read-only | evidence-based
+ |_|   the polite AI bug-bounty hunter | scope-locked | rate-limited | evidence-based
 """.format(ver=__version__)
 
 
@@ -326,8 +326,12 @@ def cmd_selftest(args) -> int:
         "features": "run_features_selftest.py",
         "advanced": "run_advanced_selftest.py",
         "security": "run_security_selftest.py",
+        "browser": "run_browser_integration.py",
     }
-    which = list(suites) if args.suite == "all" else [args.suite]
+    # `all` runs the offline suites; `browser` needs a real Playwright+Chromium and
+    # is run explicitly (or skips gracefully if the browser isn't installed).
+    offline = ["agent", "features", "advanced", "security"]
+    which = offline if args.suite == "all" else [args.suite]
     sdir = _selftest_dir()
     rc = 0
     for name in which:
@@ -437,9 +441,9 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--yes", action="store_true", help="don't prompt")
     cl.set_defaults(func=cmd_clean)
 
-    sel = sub.add_parser("selftest", help="run the offline self-tests")
+    sel = sub.add_parser("selftest", help="run the self-tests (all = the offline suites)")
     sel.add_argument("suite", nargs="?", default="all",
-                     choices=["all", "agent", "features", "advanced", "security"])
+                     choices=["all", "agent", "features", "advanced", "security", "browser"])
     sel.set_defaults(func=cmd_selftest)
 
     v = sub.add_parser("version", help="show version + environment")

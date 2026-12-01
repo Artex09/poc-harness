@@ -81,3 +81,24 @@ jobs:
           "$PYBIN" -m cli version
           "$PYBIN" -m cli selftest all
           "$PYBIN" -m cli demo --no-tui
+
+  # 3) REAL browser interception: a headless Chromium actually loads a page that
+  #    pulls in out-of-scope subresources/XHR + an off-host redirect, and we assert
+  #    the scope interceptor aborts them. The minimal `test` job can't cover this
+  #    (no Playwright), so it gets its own browser-enabled job.
+  browser:
+    name: browser interception (real Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install with the browser extra
+        run: python -m pip install -e ".[browser]"
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Scope-interception integration test (required here)
+        env:
+          POCH_REQUIRE_BROWSER: "1"
+        run: python -m cli selftest browser

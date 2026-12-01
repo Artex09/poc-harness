@@ -21,7 +21,7 @@ browser_login() needs it. Install once:
 from __future__ import annotations
 
 import json
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from harness import ScopeViolation
 
@@ -141,17 +141,33 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
         if stealth:
             _apply_stealth(ctx)
         if guard is not None:
-            # Scope-gate EVERY request the browser makes — not just top-level
-            # navigations, but subresources, XHR/fetch, and each redirect hop.
-            # Out-of-scope requests are aborted (and recorded) instead of sent.
+            # Scope-gate EVERY request the browser makes — documents, subresources,
+            # XHR/fetch — AND every redirect hop. Playwright follows the redirects of
+            # a continue_()'d request internally WITHOUT re-firing the route handler,
+            # so a continued in-scope request that 3xx-redirects off-host would reach
+            # that host ungated. To close that hole we fetch each in-scope request
+            # ourselves with redirects disabled, gate the Location, and only then
+            # fulfill — so an out-of-scope redirect target is aborted before the
+            # browser ever connects to it. Fulfilling preserves Set-Cookie, so the
+            # login handoff still captures the session.
             def _route(route):
                 req = route.request
-                allowed, _reason = scope_allows_request(guard, req.url, req.method)
-                if allowed:
-                    route.continue_()
-                else:
-                    blocked.append(f"{req.method} {req.url}")
-                    route.abort()
+                url = req.url
+                if urlparse(url).scheme not in ("http", "https"):
+                    route.continue_(); return            # data:/blob:/about: — not network
+                if not scope_allows_request(guard, url, req.method)[0]:
+                    blocked.append(f"{req.method} {url}")
+                    route.abort(); return
+                try:
+                    resp = route.fetch(max_redirects=0)   # one hop; never auto-follow off-host
+                except Exception:
+                    route.continue_(); return             # fall back — request-level gate passed
+                if 300 <= resp.status < 400:
+                    target = urljoin(url, resp.headers.get("location", ""))
+                    if target and not scope_allows_request(guard, target, "GET")[0]:
+                        blocked.append(f"REDIRECT {target}")
+                        route.abort(); return
+                route.fulfill(response=resp)
             ctx.route("**/*", _route)
         if inject_cookies:
             ctx.add_cookies(inject_cookies)

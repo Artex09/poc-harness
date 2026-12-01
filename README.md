@@ -26,14 +26,15 @@ It is a careful tool, not a magic shield — read **[Limits & honest caveats](#l
 ```
 *Record your own GIF in one command — see [`docs/DEMO.md`](docs/DEMO.md): `python selftest/run_agent_selftest.py --tui`.*
 
-## Why this one won't get you banned
+## Why it's built to minimize ban risk
 Bug hunters are rightly terrified of automated tools torching their reputation.
-Every design decision here is anti-ban:
+No tool can *guarantee* you won't be banned — but every design decision here is
+aimed at reducing that risk:
 
 1. **One `scope.yaml` per program.** Every HTTP request the agent makes is checked
    against it *before it leaves your machine*. Off-scope **host** → hard block. Scope
    is matched by host (not port/path) — see caveats.
-2. **Read-only for destructive verbs.** `DELETE/PUT/PATCH` are blocked by default.
+2. **Non-destructive by default.** `DELETE/PUT/PATCH` are blocked unless you opt in.
    `GET`/`POST` are allowed (login, and the business-logic/race checks use POST), so
    it's not *purely* read-only — impact is *demonstrated*, not *maximized*. No mass
    create/modify/delete to "prove" a bug.
@@ -78,7 +79,7 @@ Real talk, so you can make an informed call before pointing this at a program:
 - **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.
 - **Creates** the test accounts it needs (disposable email via mail.tm, multi-identity).
 - **Reasons** with an LLM — local **Ollama** (free, default), **Claude**, or **OpenAI** — to pick what to test where.
-- **Confirms** bugs read-only: IDOR/BOLA, broken access control, reflected XSS, **blind SSRF/XSS (OAST)**.
+- **Confirms** bugs non-destructively: IDOR/BOLA, broken access control, reflected XSS, **blind SSRF/XSS (OAST)**.
 - **Writes** a submission-ready Markdown report with the raw evidence.
 
 ## 30-second start (fully offline — no target, no API key, no model)
@@ -128,7 +129,7 @@ poch scope      validate and show what a scope.yaml allows / blocks
 poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
 poch clean      delete an evidence directory (captured traffic, state, report)
-poch selftest   run the offline self-tests (all | agent | features | advanced | security)
+poch selftest   run the self-tests (all = offline: agent | features | advanced | security; or browser)
 poch version    show version + environment
 ```
 `poch <command> -h` for options. On Windows use `.\poch <command>` (bundled launcher) if the
