@@ -43,6 +43,13 @@ PAGE = b"""<!doctype html><html><head><title>scope-itest</title>
 </script>
 </body></html>"""
 
+# Six in-scope subresources — used to prove the shared request budget is enforced
+# on browser traffic (route.fetch must count against max_requests, not bypass it).
+BUDGET_PAGE = (b"<!doctype html><html><body>"
+               b"<img src='/b1.png'><img src='/b2.png'><img src='/b3.png'>"
+               b"<img src='/b4.png'><img src='/b5.png'><img src='/b6.png'>"
+               b"</body></html>")
+
 results = []
 
 
@@ -64,6 +71,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/" or self.path.startswith("/?"):
             self._send(200, PAGE, "text/html")
+        elif self.path == "/budget":
+            self._send(200, BUDGET_PAGE, "text/html")
         elif self.path == "/app.js":
             self._send(200, b"window.__ok = true;", "application/javascript")
         elif self.path == "/pixel.png":
@@ -103,34 +112,49 @@ def main():
     base = f"http://127.0.0.1:{port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    guard = ScopeGuard({"program": "browser-itest", "in_scope_hosts": ["127.0.0.1"],
-                        "rules": {"max_requests_per_second": 1000}})
+    def login(start, guard, wait=1500):
+        return browser.browser_login(start, actions=[{"wait_ms": wait}], headless=True,
+                                     stealth=False, wait_networkidle=False, guard=guard)
+
     try:
-        result = browser.browser_login(
-            base + "/", actions=[{"wait_ms": 1500}], headless=True, stealth=False,
-            wait_networkidle=False, guard=guard)
-    except Exception as e:                 # most likely: Chromium binary not installed
-        if require:
-            print("FAIL: browser could not launch: " + _ascii(e))
-            return 1
-        print("SKIP: browser could not launch (try `playwright install chromium`): " + _ascii(e))
-        return 0
+        # --- Scenario A: scope gating (subresources / XHR / redirects) --------- #
+        guard = ScopeGuard({"program": "browser-itest", "in_scope_hosts": ["127.0.0.1"],
+                            "rules": {"max_requests_per_second": 1000}})
+        try:
+            result = login(base + "/", guard)
+        except Exception as e:             # most likely: Chromium binary not installed
+            if require:
+                print("FAIL: browser could not launch: " + _ascii(e))
+                return 1
+            print("SKIP: browser could not launch (try `playwright install chromium`): "
+                  + _ascii(e))
+            return 0
+
+        blocked = result.get("blocked_sample", [])
+        print(f"  blocked {result.get('blocked_requests', 0)} out-of-scope request(s): {blocked}")
+        check("page loaded over the in-scope origin", result.get("origin", "").startswith(base))
+        check("out-of-scope requests were aborted", result.get("blocked_requests", 0) >= 3)
+        check("off-host subresource (cdn.evil.net) blocked",
+              any("cdn.evil.net" in b for b in blocked))
+        check("off-host XHR/fetch (evil.example.com/collect) blocked",
+              any("evil.example.com/collect" in b for b in blocked))
+        check("off-host REDIRECT target (evil.example.com/next) blocked",
+              any("evil.example.com/next" in b for b in blocked))
+        check("in-scope requests were NOT blocked",
+              not any("127.0.0.1" in b for b in blocked))
+
+        # --- Scenario B: the shared request budget is enforced on browser traffic #
+        print("  --- budget enforcement (max_requests=3, page has 6 subresources) ---")
+        gb = ScopeGuard({"program": "browser-itest", "in_scope_hosts": ["127.0.0.1"],
+                         "rules": {"max_requests_per_second": 1000, "max_requests": 3}})
+        rb = login(base + "/budget", gb, wait=1200)
+        bblocked = rb.get("blocked_sample", [])
+        print(f"  requests_made={gb.requests_made}  blocked={bblocked}")
+        check("browser traffic never exceeds the shared budget", gb.requests_made <= 3)
+        check("over-budget browser requests are refused (gate enforced)",
+              any("BUDGET" in b for b in bblocked))
     finally:
         server.shutdown()
-
-    blocked = result.get("blocked_sample", [])
-    print(f"  blocked {result.get('blocked_requests', 0)} out-of-scope request(s): {blocked}")
-
-    check("page loaded over the in-scope origin", result.get("origin", "").startswith(base))
-    check("out-of-scope requests were aborted", result.get("blocked_requests", 0) >= 3)
-    check("off-host subresource (cdn.evil.net) blocked",
-          any("cdn.evil.net" in b for b in blocked))
-    check("off-host XHR/fetch (evil.example.com/collect) blocked",
-          any("evil.example.com/collect" in b for b in blocked))
-    check("off-host REDIRECT target (evil.example.com/next) blocked",
-          any("evil.example.com/next" in b for b in blocked))
-    check("in-scope requests were NOT blocked",
-          not any("127.0.0.1" in b for b in blocked))
 
     passed = sum(1 for _, ok in results if ok)
     print(f"\n{'ALL PASS' if passed == len(results) else 'SOME FAILED'} — {passed}/{len(results)}")

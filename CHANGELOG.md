@@ -39,6 +39,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   via the installed package, and the suites write evidence to a writable temp dir
   instead of the (possibly read-only) install tree. Verified from a clean venv in
   a neutral directory.
+- **Browser requests now honor the shared budget + rate limit, and fail closed.**
+  The Playwright interceptor runs each in-scope request through `guard.gate()`, so
+  `route.fetch` traffic counts against `max_requests` / `max_rps` instead of
+  bypassing them; and if a hop can't be fetched-and-gated it is now aborted rather
+  than `continue_()`d (which would have restored ungated internal redirect-following
+  on the error path). The browser integration test gained a budget-enforcement case.
 
 ### Changed
 - `ScopeGuard.check` gained `enforce_method` (default `True`): browser subresource

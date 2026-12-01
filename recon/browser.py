@@ -159,9 +159,17 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                     blocked.append(f"{req.method} {url}")
                     route.abort(); return
                 try:
+                    guard.gate()                          # shared per-target rate limit + request budget
+                except ScopeViolation:
+                    blocked.append(f"BUDGET {req.method} {url}")
+                    route.abort(); return
+                try:
                     resp = route.fetch(max_redirects=0)   # one hop; never auto-follow off-host
                 except Exception:
-                    route.continue_(); return             # fall back — request-level gate passed
+                    # Fail CLOSED: do NOT fall back to continue_() — that would restore
+                    # Playwright's ungated internal redirect-following on this error path.
+                    blocked.append(f"ERROR {req.method} {url}")
+                    route.abort(); return
                 if 300 <= resp.status < 400:
                     target = urljoin(url, resp.headers.get("location", ""))
                     if target and not scope_allows_request(guard, target, "GET")[0]:
