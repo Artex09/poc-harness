@@ -14,6 +14,7 @@ import importlib.util
 import os
 import shutil
 import sys
+import tempfile
 import threading
 from http.server import HTTPServer
 
@@ -32,7 +33,8 @@ mock = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mock)
 
 BASE = "http://127.0.0.1:8899"
-EV = os.path.join(HERE, "features_evidence")
+EV = os.path.join(os.environ.get("POCH_SELFTEST_EVIDENCE")
+                  or os.path.join(tempfile.gettempdir(), "poch_selftest"), "features_evidence")
 results = []
 
 

@@ -21,7 +21,7 @@ import asyncio
 
 import httpx
 
-from harness import record_verdict
+from harness import record_verdict, http_evidence_entry, write_evidence
 
 
 async def _burst(method, url, n, cookies, headers):
@@ -44,6 +44,14 @@ def run(guard, evidence_dir, target, concurrency=30, cookies=None, headers=None)
     n = min(int(concurrency), 100)
     guard.gate(n, throttle=False)                  # reserve the burst against the per-target budget
     statuses, bodies = asyncio.run(_burst(method, url, n, cookies or {}, headers or {}))
+
+    # Record every burst request as evidence too — not just the budget count — so the
+    # PoC log shows exactly what was fired (redacted per the guard's EvidencePolicy).
+    policy = getattr(guard, "evidence", None)
+    for i, (st, body) in enumerate(zip(statuses, bodies)):
+        write_evidence(evidence_dir, http_evidence_entry(
+            policy, f"race[{i + 1}/{n}]", method, url,
+            st if st >= 0 else "error", req_headers=headers or {}, resp_text=body))
 
     marker = target.get("success_marker", "")
     successes = (sum(1 for b in bodies if marker and marker in b) if marker

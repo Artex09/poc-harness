@@ -102,7 +102,15 @@ class ScopeGuard:
     def _host_match(self, host, hostport, patterns):
         return any(fnmatch.fnmatch(host, p) or fnmatch.fnmatch(hostport, p) for p in patterns)
 
-    def check(self, url: str, method: str) -> None:
+    def check(self, url: str, method: str, enforce_method: bool = True) -> None:
+        """Gate a URL against scope: host, host:port, and out-of-scope paths.
+
+        enforce_method=True also blocks destructive verbs (DELETE/PUT/PATCH)
+        unless deliberately enabled. Pass enforce_method=False when scope-gating
+        traffic the app itself issues (browser subresources/XHR/redirects): there
+        the question is only "is this host/path in scope", and aborting the app's
+        own non-GET request would just break the page mid-load.
+        """
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
         if not host:
@@ -120,7 +128,7 @@ class ScopeGuard:
             raise ScopeViolation(
                 f"BLOCKED: {hostport} is not in scope for {self.program}. "
                 f"Add it to scope.yaml only if the program authorizes it.")
-        if method.upper() in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
+        if enforce_method and method.upper() in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
             raise ScopeViolation(
                 f"BLOCKED: {method} is destructive and destructive_allowed is false. "
                 f"Prove the bug read-only, or enable it deliberately in scope.yaml.")
@@ -163,6 +171,37 @@ def _safe_body(body) -> str:
     return body[:2000]
 
 
+def http_evidence_entry(policy, label, method, url, status,
+                        req_headers=None, req_body=None,
+                        resp_headers=None, resp_text="", resp_len=None) -> dict:
+    """Build one evidence.jsonl record from raw HTTP parts, applying an
+    EvidencePolicy (secret scrubbing, body caps, header redaction).
+
+    Shared so requests made outside GuardedSession — e.g. the concurrent
+    race-condition burst (httpx) — land in the same evidence log, redacted the
+    same way, instead of leaving no trace of what was actually sent."""
+    pol = policy or EvidencePolicy()
+    return {
+        "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "label": label,
+        "method": method,
+        "url": pol.url(url),
+        "req_headers": _redact(dict(req_headers or {})),
+        "req_body": pol.body(_safe_body(req_body)),
+        "status": status,
+        "resp_headers": _redact(dict(resp_headers or {})),
+        "resp_len": resp_len if resp_len is not None else len(resp_text or ""),
+        "resp_snippet": pol.body(resp_text or ""),
+    }
+
+
+def write_evidence(evidence_dir: str, entry: dict) -> None:
+    """Append one record to evidence.jsonl (the raw traffic log)."""
+    os.makedirs(evidence_dir, exist_ok=True)
+    with open(os.path.join(evidence_dir, "evidence.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
 class GuardedSession:
     """A requests.Session that cannot leave scope and records everything it does."""
 
@@ -194,21 +233,12 @@ class GuardedSession:
 
     def _log(self, resp: requests.Response) -> None:
         req = resp.request
-        pol = getattr(self.guard, "evidence", None) or EvidencePolicy()
-        entry = {
-            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "label": self.label,
-            "method": req.method,
-            "url": pol.url(req.url),
-            "req_headers": _redact(dict(req.headers)),
-            "req_body": pol.body(_safe_body(req.body)),
-            "status": resp.status_code,
-            "resp_headers": _redact(dict(resp.headers)),
-            "resp_len": len(resp.content),
-            "resp_snippet": pol.body(resp.text),
-        }
-        with open(os.path.join(self.evidence_dir, "evidence.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        pol = getattr(self.guard, "evidence", None)
+        entry = http_evidence_entry(
+            pol, self.label, req.method, req.url, resp.status_code,
+            req_headers=dict(req.headers), req_body=req.body,
+            resp_headers=dict(resp.headers), resp_text=resp.text, resp_len=len(resp.content))
+        write_evidence(self.evidence_dir, entry)
 
 
 def record_verdict(evidence_dir: str, verdict: dict) -> None:

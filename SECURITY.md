@@ -1,0 +1,87 @@
+# Security Policy
+
+poc-harness is an **offensive** security tool: it sends real traffic to a target
+and tries to confirm real bugs. That makes two things matter — how you *use* it,
+and how *it* is built. This file covers both, plus exactly what data leaves your
+machine.
+
+## Supported versions
+
+| Version | Supported |
+|---------|-----------|
+| 0.3.x   | ✅ |
+| < 0.3   | ❌ |
+
+## Reporting a vulnerability in the tool
+
+If you find a security issue **in poc-harness itself** (e.g. a way the Scope
+Guard can be bypassed, a secret that leaks into evidence, a path traversal in the
+report generator):
+
+- **Do not** open a public issue.
+- Use the repository's **Security → Report a vulnerability** (GitHub private
+  security advisory) so it stays private until fixed.
+- Please include a minimal repro and the version (`poch version`).
+
+A Scope-Guard bypass — any way to make the agent send a request to a host, port,
+or path that `scope.yaml` does not authorize — is treated as the highest
+severity, because that boundary is the whole safety model.
+
+## Authorized use only
+
+This tool is for testing systems you are **explicitly authorized** to test
+(your own, or a bug-bounty/pentest program whose scope and rules you follow).
+
+- **`scope.yaml` is the authorization contract.** Every request is checked against
+  it before it leaves your machine; there is no "test everything" mode. Fill it
+  from the program's policy page, and keep it accurate.
+- **Non-destructive by default.** `DELETE`/`PUT`/`PATCH` are blocked unless you
+  deliberately set `destructive_allowed: true`. `GET`/`POST` are allowed (login
+  and the business-logic/race checks need `POST`), so it is not *purely*
+  read-only — but it demonstrates impact, it doesn't maximize it.
+- **Rate + request budget** are enforced per target, shared across all identities.
+- **Human-in-the-loop** for sensitive tools (identity creation, payload sends,
+  race/deserialization, low-level `http_request`) unless you opt into `--yes`.
+
+Using it outside your authorization is on you, not the tool.
+
+## What leaves your machine
+
+**With the local brain (default, Ollama):** nothing leaves your machine except
+the requests the agent makes to the **in-scope target**, plus — only if you use
+temp-email identity creation — calls to the configured temp-email utility
+(`mail.tm` by default). The LLM runs locally; no prompt data is sent anywhere.
+
+**With a cloud brain (`--provider claude` or `--provider openai`):** as the agent
+reasons, it sends to that provider, in its prompts:
+
+- target **URLs** and HTTP **status codes** it has seen,
+- **snippets of response bodies** (capped) and the agent's own observations/notes,
+- the goal and plan text.
+
+Your provider **API key** is read from the environment (`ANTHROPIC_API_KEY` /
+`OPENAI_API_KEY`). The provider may log or retain that data under its own policy.
+The run prints a one-line notice when a cloud brain is active. **If target data
+must not leave your machine, use the local Ollama brain.**
+
+**Evidence on disk.** Captured request/response pairs go to the evidence
+directory (`evidence/` by default). Passwords, tokens, and JWTs in bodies/URLs
+are redacted by default (`evidence.scrub_secrets`; set `log_bodies: false` to
+drop bodies entirely). Test-account passwords and session cookies are **not**
+written to the state DB unless you set `persist_credentials: true`. Treat the
+evidence directory as sensitive regardless, and wipe it with `poch clean`.
+
+## Known limitations that affect safety/coverage
+
+- **Email verification is not automated.** `AccountManager.create` registers and
+  logs in, but does not click a confirmation link. `Mailbox.wait_for_link`
+  (mail.tm) exists but is **not** wired into the default account-creation flow,
+  and the offline `MockEmailProvider` is the default. A target that requires a
+  verified email will not be verified automatically — handle the link manually,
+  or extend your profile to call `wait_for_link`.
+- **Cloud-brain data exposure** (above) is inherent to using a hosted model: the
+  model must see target data to reason about it. Only the local brain avoids it.
+- **Browser third-party resources are blocked, not proxied.** The browser's
+  scope gate aborts every out-of-scope request (subresources, XHR, redirect
+  targets). A page that genuinely depends on an out-of-scope host will not load
+  those resources until you add that host to `scope.yaml`.

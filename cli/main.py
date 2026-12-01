@@ -37,6 +37,17 @@ BANNER = r"""
 """.format(ver=__version__)
 
 
+def _selftest_dir() -> str:
+    """Locate the selftest package whether running from a git checkout or an
+    installed wheel. Importing the package resolves it in both cases; the
+    ROOT-relative path is only a last-resort fallback for odd layouts."""
+    try:
+        import selftest
+        return os.path.dirname(os.path.abspath(selftest.__file__))
+    except Exception:
+        return os.path.join(ROOT, "selftest")
+
+
 def _console():
     try:
         from rich.console import Console
@@ -256,7 +267,7 @@ def cmd_demo(args) -> int:
     _print_banner()
     print("Running the agent end-to-end against a SAFE built-in target "
           "(loopback mock, no config, no API key)...\n")
-    cmd = [sys.executable, os.path.join(ROOT, "selftest", "run_agent_selftest.py")]
+    cmd = [sys.executable, os.path.join(_selftest_dir(), "run_agent_selftest.py")]
     if not args.no_tui:
         cmd.append("--tui")
     return subprocess.run(cmd).returncode
@@ -317,10 +328,11 @@ def cmd_selftest(args) -> int:
         "security": "run_security_selftest.py",
     }
     which = list(suites) if args.suite == "all" else [args.suite]
+    sdir = _selftest_dir()
     rc = 0
     for name in which:
         print(f"\n=== selftest: {name} ===")
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "selftest", suites[name])])
+        r = subprocess.run([sys.executable, os.path.join(sdir, suites[name])])
         rc = rc or r.returncode
     print("\n" + ("ALL SUITES PASSED" if rc == 0 else "SOME SUITES FAILED"))
     return rc

@@ -96,6 +96,26 @@ def main():
     check("persist_credentials=True keeps it (opt-in)", row2["password"] == "keepme")
     st2.close()
 
+    # 6. BROWSER REQUEST SCOPING ------------------------------------------- #
+    # The browser's route interceptor gates EVERY request — documents,
+    # subresources, XHR/fetch, and redirect targets — through this same decision.
+    print("6) Browser request scoping (subresources / XHR / redirects)")
+    from recon.browser import scope_allows_request
+    gb = ScopeGuard({"program": "t", "in_scope_hosts": ["app.example.com"],
+                     "rules": {"max_requests_per_second": 1000}})
+    check("in-scope subresource allowed",
+          scope_allows_request(gb, "https://app.example.com/static/app.js")[0])
+    check("off-host CDN subresource blocked",
+          not scope_allows_request(gb, "https://cdn.evil.com/track.js")[0])
+    check("off-host XHR/fetch blocked",
+          not scope_allows_request(gb, "https://api.evil.com/collect", "POST")[0])
+    check("off-host redirect target blocked",
+          not scope_allows_request(gb, "https://evil.com/next", "GET")[0])
+    check("app's own non-GET to in-scope host not aborted",
+          scope_allows_request(gb, "https://app.example.com/logout", "DELETE")[0])
+    check("our own destructive verb still blocked by GuardedSession gate",
+          denied(gb, "https://app.example.com/x", "DELETE"))
+
     passed = sum(1 for _, ok in results if ok)
     print(f"\n{'ALL PASS' if passed == len(results) else 'SOME FAILED'} — {passed}/{len(results)}")
     return 0 if passed == len(results) else 1

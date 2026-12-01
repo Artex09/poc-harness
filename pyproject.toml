@@ -23,4 +23,9 @@ poch = "cli.main:main"
 
 [tool.setuptools]
 py-modules = ["harness", "report"]
-packages = ["agent", "recon", "identity", "oast", "checks", "cli"]
+# `selftest` ships so `poch demo` / `poch selftest` work from an installed wheel.
+packages = ["agent", "recon", "identity", "oast", "checks", "cli", "selftest"]
+
+[tool.setuptools.package-data]
+# The mock target is a .py module (auto-included); scope.yaml is data the suites read.
+selftest = ["scope.yaml"]

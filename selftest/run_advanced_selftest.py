@@ -13,9 +13,11 @@ Covers:
   7. Plan graph               (agent/planner.py): cycle detection.
 """
 import importlib.util
+import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -37,7 +39,8 @@ mock = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mock)
 
 BASE = "http://127.0.0.1:8899"
-EV = os.path.join(HERE, "advanced_evidence")
+EV = os.path.join(os.environ.get("POCH_SELFTEST_EVIDENCE")
+                  or os.path.join(tempfile.gettempdir(), "poch_selftest"), "advanced_evidence")
 results = []
 
 
@@ -97,6 +100,14 @@ def main():
             orch.ctx, url=BASE + "/redeem?code=ONCE", method="POST",
             concurrency=30, success_marker="redeemed", expected_max=1)
         check("race: single-use action exercised >1x", r["confirmed"])
+
+        # the burst must leave a trace: recorded as evidence AND counted in the budget
+        ev_path = os.path.join(EV, "evidence.jsonl")
+        ev = [json.loads(l) for l in open(ev_path, encoding="utf-8")] if os.path.exists(ev_path) else []
+        race_ev = [e for e in ev if str(e.get("label", "")).startswith("race")]
+        check("race requests recorded as evidence", len(race_ev) >= 10)
+        check("race requests counted against the shared budget",
+              orch.guard.requests_made >= len(race_ev))
 
         # 5. BLIND DESERIALIZATION ----------------------------------------- #
         print("5) Blind deserialization (OAST callback)")

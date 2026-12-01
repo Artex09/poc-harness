@@ -23,10 +23,30 @@ from __future__ import annotations
 import json
 from urllib.parse import urlparse
 
+from harness import ScopeViolation
+
 
 def _json_js(obj) -> str:
     """Serialize a dict for safe inline embedding in injected JavaScript."""
     return json.dumps(obj)
+
+
+def scope_allows_request(guard, url: str, method: str = "GET") -> tuple[bool, str]:
+    """Decide whether a browser-issued request (document, subresource, XHR/fetch,
+    or a redirect target) is in scope. Returns (allowed, reason).
+
+    Host/host:port/path scope is enforced; the destructive-verb block is *not*
+    applied here (enforce_method=False) because these are the application's own
+    requests — aborting its POST/PUT mid-login would break the page, and our own
+    attack requests are gated separately through GuardedSession. Factored out as a
+    pure function so it is unit-testable without launching a real browser."""
+    if guard is None:
+        return True, ""
+    try:
+        guard.check(url, method, enforce_method=False)
+        return True, ""
+    except ScopeViolation as e:
+        return False, str(e)
 
 try:
     from playwright.sync_api import sync_playwright
@@ -114,11 +134,25 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
             guard.check(url, "GET")          # scope gate before the browser leaves for `url`
         page.goto(url, wait_until=goto_wait)
     result = {"origin": "", "cookies": [], "local_storage": {}}
+    blocked: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
         ctx = browser.new_context()
         if stealth:
             _apply_stealth(ctx)
+        if guard is not None:
+            # Scope-gate EVERY request the browser makes — not just top-level
+            # navigations, but subresources, XHR/fetch, and each redirect hop.
+            # Out-of-scope requests are aborted (and recorded) instead of sent.
+            def _route(route):
+                req = route.request
+                allowed, _reason = scope_allows_request(guard, req.url, req.method)
+                if allowed:
+                    route.continue_()
+                else:
+                    blocked.append(f"{req.method} {req.url}")
+                    route.abort()
+            ctx.route("**/*", _route)
         if inject_cookies:
             ctx.add_cookies(inject_cookies)
         page = ctx.new_page()
@@ -151,6 +185,8 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
         except Exception:
             result["local_storage"] = {}
         browser.close()
+    result["blocked_requests"] = len(blocked)
+    result["blocked_sample"] = blocked[:10]
     return result
 
 

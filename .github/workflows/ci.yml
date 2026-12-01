@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+# One bash across Linux and Windows so steps don't need per-OS variants.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # 1) Suites run on a MINIMAL install (base deps only — no rich/anthropic/
+  #    openai/playwright). Proves the optional extras really are optional.
+  test:
+    name: suites (${{ matrix.os }} / py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install (base deps only)
+        run: python -m pip install -e .
+      - name: Import smoke test
+        run: python -c "import harness, report, agent, recon, identity, oast, checks, cli, selftest; print('imports ok')"
+      - name: Run all self-test suites
+        run: python -m cli selftest all
+
+  # 2) Build the wheel and exercise it from a CLEAN venv in a NEUTRAL directory
+  #    (the repo is not importable there). This is the regression guard for the
+  #    installed-package bug: demo/selftest must find their packaged files.
+  package:
+    name: built package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build wheel + sdist
+        run: |
+          python -m pip install build twine
+          python -m build --outdir dist
+      - name: Check distribution metadata
+        run: python -m twine check dist/*
+      - name: Assert selftest data shipped in the wheel
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          need = ["selftest/__init__.py", "selftest/mock_target.py",
+                  "selftest/run_security_selftest.py", "selftest/scope.yaml"]
+          missing = [n for n in need if n not in names]
+          assert not missing, f"wheel is missing: {missing}"
+          print("wheel ships selftest package + data:", need)
+          PY
+      - name: Install the wheel into a clean venv
+        run: |
+          python -m venv env
+          if [ -f env/Scripts/python.exe ]; then PY="$PWD/env/Scripts/python"; else PY="$PWD/env/bin/python"; fi
+          echo "PYBIN=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install dist/*.whl
+      - name: Run poch from a neutral directory (installed-package regression guard)
+        run: |
+          mkdir -p "$RUNNER_TEMP/neutral"
+          cd "$RUNNER_TEMP/neutral"
+          "$PYBIN" -m cli version
+          "$PYBIN" -m cli selftest all
+          "$PYBIN" -m cli demo --no-tui

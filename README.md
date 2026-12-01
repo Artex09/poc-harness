@@ -60,11 +60,19 @@ Real talk, so you can make an informed call before pointing this at a program:
   JWTs redacted by default (`evidence.scrub_secrets`; set `log_bodies: false` to drop bodies
   entirely). Test-account passwords/sessions are **not** written to the state DB unless you set
   `persist_credentials: true`. Still treat the evidence dir as secret; wipe it with `poch clean`.
-- **A cloud brain sees target data.** With `--provider claude|openai`, response data is sent to
-  that provider as the agent reasons (the run prints a notice). Use the local Ollama brain to
-  keep target data on your machine.
-- **Browser navigation is scope-checked** at each URL it visits, but a page it loads can still
-  trigger its own cross-origin requests (normal browser behavior) that the guard doesn't gate.
+- **A cloud brain sees target data.** With `--provider claude|openai`, target responses (URLs,
+  status, body snippets, the agent's observations) are sent to that provider in prompts as the
+  agent reasons, and your API key is read from the environment (the run prints a notice). The
+  local Ollama brain keeps all of it on your machine. Full detail: [`SECURITY.md`](SECURITY.md).
+- **The browser is fully scope-gated.** When a `guard` is attached, Playwright intercepts *every*
+  request the browser makes — documents, subresources, XHR/fetch, and each redirect hop — and
+  aborts anything out of scope (the number dropped is returned as `blocked_requests`). Trade-off:
+  a page that genuinely needs a third-party host (a CDN, an SSO origin) will have those requests
+  blocked until you add that host to `scope.yaml`.
+- **Email verification isn't automated.** Account creation registers and logs in, but it does not
+  click a confirmation link. `Mailbox.wait_for_link` (mail.tm) exists but is not wired into the
+  default flow, and the offline `MockEmailProvider` is the default — so a target that requires a
+  verified email needs the link handled manually. See [`SECURITY.md`](SECURITY.md).
 
 ## What it does
 - **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.
@@ -82,7 +90,7 @@ python selftest/run_advanced_selftest.py       # self-healing / attack-chains / 
 ```
 It spins up a deliberately-vulnerable loopback app, then the agent recons it, makes
 two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
-and writes `selftest/agent_evidence/report.md`.
+and writes a Markdown report (its path is printed at the end).
 
 ## Quick start
 ```bash
