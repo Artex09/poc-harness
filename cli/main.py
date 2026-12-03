@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import sys
+from urllib.parse import urlparse
 
 from . import __version__
 
@@ -48,12 +49,52 @@ def _selftest_dir() -> str:
         return os.path.join(ROOT, "selftest")
 
 
-def _console():
+def _console(stderr=False):
     try:
         from rich.console import Console
-        return Console()
+        return Console(stderr=stderr)
     except Exception:
         return None
+
+
+def _message(level, message, *, style="cyan", stderr=False):
+    """Print a consistent status line with a plain-text fallback."""
+    console = _console(stderr=stderr)
+    if console:
+        console.print(f"[{style}]{level}[/] {message}")
+    else:
+        print(f"{level}: {message}", file=sys.stderr if stderr else sys.stdout)
+
+
+def _section(title):
+    console = _console()
+    if console:
+        console.rule(title, style="cyan")
+    else:
+        print(f"\n{title}\n{'-' * len(title)}")
+
+
+def _error_details(exc):
+    """Turn common setup/runtime failures into a short fix-oriented message."""
+    if isinstance(exc, FileNotFoundError):
+        path = exc.filename or str(exc)
+        return f"File not found: {path}", "Check the path, or run poch init to create the default files."
+    if isinstance(exc, PermissionError):
+        return f"Permission denied: {exc.filename or exc}", "Choose a writable output directory or run from a folder you own."
+    if isinstance(exc, json.JSONDecodeError):
+        return (f"Invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}",
+                "Check the target profile JSON, then run poch doctor again.")
+    if exc.__class__.__module__.startswith("yaml"):
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        return (f"Invalid YAML{where}: {getattr(exc, 'problem', None) or str(exc)}",
+                "Check indentation and quoting in your config or scope file.")
+    name = type(exc).__name__
+    if name == "ScopeViolation":
+        return f"Scope blocked the action: {exc}", "Review scope.yaml; add an asset only if your authorization covers it."
+    if name in ("ConnectionError", "Timeout", "ConnectTimeout", "ReadTimeout"):
+        return f"Could not reach a required service: {exc}", "Check the target URL, network connection, and selected model provider."
+    return f"{name}: {exc}", "Run poch doctor for setup help. Set POCH_DEBUG=1 to show the traceback."
 
 
 def _print_banner():
@@ -70,12 +111,17 @@ def _print_banner():
 def cmd_run(args) -> int:
     from agent.config import Config
     from agent.runner import execute
+    from harness import load_scope
 
     # Auto-discover config/profile in the current dir so `poch run` just works after `poch init`.
     config_path = args.config
     if not config_path and os.path.exists("agent.yaml"):
         config_path = "agent.yaml"
-        print("using ./agent.yaml")
+        _message("Config", "using ./agent.yaml")
+    if config_path and not os.path.isfile(config_path):
+        _message("Error", f"config file not found: {config_path}", style="red", stderr=True)
+        _message("Hint", "Pass --config PATH or run poch init in this project folder.", style="yellow", stderr=True)
+        return 2
     cfg = Config.load(config_path)
     if args.scope: cfg.scope_path = args.scope
     if args.start_url: cfg.start_url = args.start_url
@@ -93,22 +139,41 @@ def cmd_run(args) -> int:
     profile_path = args.profile or ("profile.json" if os.path.exists("profile.json") else None)
     if profile_path:
         if not args.profile:
-            print("using ./profile.json")
+            _message("Profile", "using ./profile.json")
+        if not os.path.isfile(profile_path):
+            _message("Error", f"profile file not found: {profile_path}", style="red", stderr=True)
+            _message("Hint", "Pass --profile PATH or create profile.json with poch init.", style="yellow", stderr=True)
+            return 2
         with open(profile_path, "r", encoding="utf-8") as f:
             profile = json.load(f)
 
     if not os.path.exists(cfg.scope_path):
-        print(f"error: scope file not found: {cfg.scope_path}\n"
-              f"       run 'poch init' to scaffold one, then edit it for your program.")
+        _message("Error", f"scope file not found: {cfg.scope_path}", style="red", stderr=True)
+        _message("Hint", "Run poch init, then review the scope against the program policy.", style="yellow", stderr=True)
         return 2
 
+    scope = load_scope(cfg.scope_path)
+    start_url = cfg.start_url or profile.get("start_url", "")
+    if not start_url:
+        _message("Error", "no start URL is configured", style="red", stderr=True)
+        _message("Hint", "Set start_url in agent.yaml/profile.json or pass --start-url URL.", style="yellow", stderr=True)
+        return 2
+    scope.check(start_url, "GET")
+
     _print_banner()
-    print(f"  program : {cfg.scope_path}")
-    print(f"  brain   : {cfg.llm.provider} / {cfg.llm.model}")
+    _section("Run preflight")
+    _message("Program", scope.program)
+    _message("Scope", ", ".join(scope.in_scope))
+    _message("Start", start_url)
+    _message("Brain", f"{cfg.llm.provider} / {cfg.llm.model}")
     if cfg.llm.provider in ("claude", "openai"):
-        print(f"  note    : cloud brain — target response data is sent to this provider")
-    print(f"  goal    : {cfg.goal}")
-    print(f"  autonomy: {'FULL-AUTO' if cfg.autonomy.auto_approve else 'human-in-the-loop'}\n")
+        _message("Privacy", "target response data is sent to this cloud provider", style="yellow")
+    _message("Goal", cfg.goal)
+    if cfg.autonomy.auto_approve:
+        _message("Approvals", "automatic approval is enabled by config", style="yellow")
+    else:
+        _message("Approvals", "sensitive actions will ask before running")
+    print()
 
     result = execute(cfg, profile, tui=args.tui)
     _render_result(result)
@@ -130,7 +195,13 @@ def _render_result(result):
         t.add_row("report", result.get("report", ""))
         c.print(t)
     else:
-        print(json.dumps(result, indent=2, default=str))
+        _section("Run complete")
+        print(f"Summary: {result.get('summary', 'No summary returned.')}")
+        if "steps" in result:
+            print(f"Steps:   {result['steps']}")
+        for key, value in counts.items():
+            print(f"{key.replace('_', ' ').title()}: {value}")
+        print(f"Report:  {result.get('report', 'not generated')}")
 
 
 def cmd_recon(args) -> int:
@@ -141,49 +212,71 @@ def cmd_recon(args) -> int:
     guard = load_scope(args.scope)
     state = State(args.state or os.path.join(args.evidence_dir, "state.db"))
     sess = GuardedSession(guard, args.evidence_dir, label="recon")
-    print(f"crawling {args.start_url} (max {args.max_pages} pages, in-scope only)...")
+    _message("Crawling", f"{args.start_url} (up to {args.max_pages} pages; scope checked)")
     summary = crawl(sess, state, args.start_url, max_pages=args.max_pages)
-    print(json.dumps(summary, indent=2))
-    print("\n" + state.surface_summary())
+    _section("Recon summary")
+    print(f"Pages crawled:       {summary['pages_crawled']}")
+    print(f"Forms found:         {summary['forms_found']}")
+    print(f"Out-of-scope skipped:{summary['skipped_out_of_scope']:>5}")
+    print(f"Queue remaining:     {summary['queue_remaining']}")
+    print(f"Evidence:            {args.evidence_dir}")
+    print(f"State:               {args.state or os.path.join(args.evidence_dir, 'state.db')}")
+    _section("Discovered surface")
+    print(state.surface_summary())
     state.close()
     return 0
 
 
 def cmd_report(args) -> int:
     import report
+    if not os.path.isdir(args.evidence_dir):
+        _message("Error", f"evidence folder not found: {args.evidence_dir}", style="red", stderr=True)
+        _message("Hint", "Run poch run or poch recon first, or pass the correct evidence folder.", style="yellow", stderr=True)
+        return 2
+    if not any(os.path.exists(os.path.join(args.evidence_dir, name))
+               for name in ("verdicts.json", "evidence.jsonl")):
+        _message("Warning", "no evidence files found; the report will be empty", style="yellow")
     md = report.build(args.evidence_dir)
     path = os.path.join(args.evidence_dir, "report.md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(md)
-    print(f"wrote {path} ({len(md)} chars)")
+    _message("Saved", f"{path} ({len(md):,} characters)", style="green")
     return 0
 
 
 def cmd_scope(args) -> int:
     from harness import load_scope, ScopeViolation
     guard = load_scope(args.scope)
-    print(f"program : {guard.program}")
-    print(f"in-scope: {', '.join(guard.in_scope)}")
-    print(f"blocked : {', '.join(guard.out_scope) or '(none)'}")
-    print(f"rate    : {guard.max_rps} req/s   destructive allowed: {guard.destructive_allowed}")
+    _section(f"Scope for {guard.program}")
+    print(f"Allowed hosts:       {', '.join(guard.in_scope)}")
+    print(f"Blocked hosts:       {', '.join(guard.out_scope) or '(none configured)'}")
+    out_paths = getattr(guard, "out_paths", [])
+    print(f"Blocked paths:       {', '.join(out_paths) or '(none configured)'}")
+    print(f"Rate limit:          {guard.max_rps:g} requests/second")
+    max_requests = getattr(guard, "max_requests", 0)
+    print(f"Request budget:      {max_requests if max_requests else 'unlimited'}")
+    print(f"Destructive verbs:   {'allowed by config' if guard.destructive_allowed else 'blocked by default'}")
     samples = [(args.test or "", "GET")] if args.test else [
         ("https://" + guard.in_scope[0].replace("*.", "app.") + "/x", "GET"),
         ("https://example.com/", "GET"),
     ]
-    print("\nsample decisions:")
+    _section("Sample decision" if args.test else "Example decisions")
+    blocked = False
     for url, method in samples:
         try:
             guard.check(url, method)
-            print(f"  ALLOW  {method} {url}")
+            _message("ALLOW", f"{method} {url}", style="green")
         except ScopeViolation as e:
-            print(f"  DENY   {method} {url}\n           -> {e}")
-    return 0
+            blocked = True
+            _message("BLOCK", f"{method} {url} - {e}", style="yellow")
+    return 1 if args.test and blocked else 0
 
 
 def cmd_state(args) -> int:
     import sqlite3
     if not os.path.exists(args.db):
-        print(f"no state db at {args.db}")
+        _message("No state database", args.db, style="yellow")
+        _message("Hint", "Run poch run or poch recon to create project state.")
         return 2
     db = sqlite3.connect(args.db)
     db.row_factory = sqlite3.Row
@@ -192,11 +285,11 @@ def cmd_state(args) -> int:
     for t in ("pages", "endpoints", "identities", "findings", "events"):
         n = q(f"SELECT COUNT(*) n FROM {t}")[0]["n"]
         print(f"  {t:12} {n}")
-    print("\nfindings:")
+    _section("Findings")
     for r in q("SELECT check_name,confirmed,severity,url FROM findings ORDER BY ts"):
         mark = "CONFIRMED" if r["confirmed"] else "unconfirmed"
         print(f"  [{mark}] {r['check_name']} {r['severity']} {r['url']}")
-    print("\nidentities:")
+    _section("Test identities")
     for r in q("SELECT label,status,email FROM identities ORDER BY ts"):
         print(f"  {r['label']:8} {r['status']:14} {r['email']}")
     db.close()
@@ -226,39 +319,137 @@ def cmd_oast(args) -> int:
     return 0
 
 
+def _host_patterns(value):
+    patterns = [part.strip() for part in value.split(",") if part.strip()]
+    if not patterns:
+        return None, "Enter at least one authorized host."
+    for pattern in patterns:
+        if "://" in pattern or any(ch.isspace() for ch in pattern):
+            return None, f"{pattern!r} should be a host or host:port, without a URL or spaces."
+        try:
+            parsed = urlparse("//" + pattern)
+            _ = parsed.port  # validates that a provided port is numeric and in range
+        except ValueError:
+            return None, f"{pattern!r} has an invalid port. Use host:port, such as app.example.com:8443."
+        if not parsed.hostname or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return None, f"{pattern!r} should contain only a host and optional port."
+    return patterns, ""
+
+
+def _ask_start_url():
+    while True:
+        value = input("  Starting URL (https://...): ").strip()
+        parsed = urlparse(value)
+        try:
+            _ = parsed.port
+            valid = (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                     and not parsed.username and not parsed.password)
+        except ValueError:
+            valid = False
+        if valid:
+            return value
+        _message("Try again", "Enter a complete http:// or https:// URL, including the host.", style="yellow")
+
+
+def _interactive_setup():
+    print("Create a per-program config. Only include assets covered by your written authorization.")
+    print("scope.yaml is a technical boundary; it does not grant permission to test a target.\n")
+
+    program = ""
+    while not program:
+        program = input("  Program name: ").strip()
+        if not program:
+            _message("Required", "Give this scope a recognizable program name.", style="yellow")
+
+    start_url = _ask_start_url()
+    parsed_start = urlparse(start_url)
+    start_host = parsed_start.hostname or ""
+    if ":" in start_host:
+        start_host = f"[{start_host}]"
+    if parsed_start.port:
+        start_host = f"{start_host}:{parsed_start.port}"
+
+    while True:
+        host_text = input(f"  Authorized hosts, comma-separated [{start_host}]: ").strip() or start_host
+        hosts, error = _host_patterns(host_text)
+        if error:
+            _message("Try again", error, style="yellow")
+            continue
+        from harness import ScopeGuard, ScopeViolation
+        try:
+            ScopeGuard({"program": program, "in_scope_hosts": hosts}).check(start_url, "GET")
+        except ScopeViolation:
+            _message("Start URL not covered", "Add its authorized host to the list, then try again.", style="yellow")
+            continue
+        break
+
+    print("\n  Model provider")
+    print("    1) Ollama  - local, no prompt data sent to a cloud model (default)")
+    print("    2) Claude  - requires ANTHROPIC_API_KEY; target data is sent to Anthropic")
+    print("    3) OpenAI  - requires OPENAI_API_KEY; target data is sent to OpenAI")
+    providers = {
+        "1": ("ollama", "qwen35-9b-256k:latest"),
+        "2": ("claude", "claude-opus-5"),
+        "3": ("openai", "gpt-4o"),
+    }
+    while True:
+        choice = input("  Choose 1-3 [1]: ").strip() or "1"
+        if choice in providers:
+            provider, model = providers[choice]
+            break
+        _message("Try again", "Choose 1, 2, or 3.", style="yellow")
+
+    targets = {
+        "scope.yaml": _fill_scope(program, hosts),
+        "agent.yaml": _fill_agent(start_url, provider, model),
+        "profile.json": _fill_profile(start_url),
+    }
+    print("\nReview")
+    print(f"  Program: {program}")
+    print(f"  Start:   {start_url}")
+    print(f"  Hosts:   {', '.join(hosts)}")
+    print(f"  Brain:   {provider} / {model}")
+    answer = input("\nDo you have authorization to test these hosts? Write config files? [y/N]: ").strip().lower()
+    if answer not in ("y", "yes"):
+        _message("Cancelled", "No config files were written.", style="yellow")
+        return None
+    return targets
+
+
 def cmd_init(args) -> int:
     interactive = sys.stdin and sys.stdin.isatty() and not args.defaults
     if interactive:
-        print("Let's set up a program (press Enter to accept the [default]).\n")
-        prog = input("  Program name            : ").strip() or "CHANGE ME"
-        hosts = input("  In-scope host(s)        [example.com,*.example.com]: ").strip() or "example.com,*.example.com"
-        start = input("  Start URL               [https://CHANGE-ME/]: ").strip() or "https://CHANGE-ME/"
-        brain = (input("  Brain (ollama/claude/openai) [ollama]: ").strip() or "ollama").lower()
-        host_list = [h.strip() for h in hosts.split(",") if h.strip()]
-        model = {"ollama": "qwen35-9b-256k:latest", "claude": "claude-opus-5",
-                 "openai": "gpt-4o"}.get(brain, "qwen35-9b-256k:latest")
-        targets = {
-            "scope.yaml": _fill_scope(prog, host_list),
-            "agent.yaml": _fill_agent(start, brain, model),
-            "profile.json": _fill_profile(start),
-        }
+        targets = _interactive_setup()
+        if targets is None:
+            return 1
     else:
         targets = {
             "scope.yaml": _SCOPE_TEMPLATE,
             "agent.yaml": _read_example("agent.yaml.example", _AGENT_TEMPLATE),
             "profile.json": _read_example("target_profile.example.json", _PROFILE_TEMPLATE),
         }
-    print()
+
+    _section("Project files")
+    written = []
     for name, content in targets.items():
         if os.path.exists(name) and not args.force:
-            print(f"  skip   {name} (exists; use --force to overwrite)")
+            _message("Kept", f"{name} already exists (use --force to replace it)", style="yellow")
             continue
         with open(name, "w", encoding="utf-8") as f:
             f.write(content)
-        print(f"  wrote  {name}")
+        written.append(name)
+        _message("Created", name, style="green")
+
     if not interactive:
-        print("\n  (edit scope.yaml + agent.yaml for YOUR program before running)")
-    print("\nnext: double-check scope.yaml, then run:  poch run")
+        _message("Next", "Edit scope.yaml to match the program policy before any run.", style="yellow")
+    elif not written:
+        _message("Note", "All three files already existed; nothing was changed.")
+
+    print("\nNext steps")
+    print("  1. poch scope --scope scope.yaml   Review what the scope allows")
+    print("  2. poch doctor                     Check your local setup")
+    print("  3. poch demo                       Try the offline demo")
+    print("  4. poch run --tui                  Start an authorized run")
     return 0
 
 
@@ -276,19 +467,41 @@ def cmd_demo(args) -> int:
 def cmd_doctor(args) -> int:
     import importlib.util as u
     import shutil
+
     _print_banner()
-    ok = "  [ok] "
-    warn = "  [--] "
-    print("environment:")
-    print(f"{ok}python {sys.version.split()[0]}")
-    for mod, note in [("rich", "nicer output + TUI"), ("httpx", "race-condition checks"),
-                      ("lxml", "crawler"), ("anthropic", "Claude brain"),
-                      ("openai", "OpenAI brain"), ("playwright", "SPA browser handoff")]:
+    _section("Required packages")
+    failures = 0
+    for mod, package in [("requests", "requests"), ("yaml", "pyyaml"),
+                         ("lxml", "lxml"), ("httpx", "httpx")]:
         present = u.find_spec(mod) is not None
-        tag = ok if present else warn
-        fix = "" if present else f"  -> pip install {mod}" + (" && playwright install chromium"
-                                                              if mod == "playwright" else "")
-        print(f"{tag}{mod:11} ({note}){fix}")
+        if present:
+            _message("OK", f"{package} is installed", style="green")
+        else:
+            failures += 1
+            _message("Missing", f"{package} - install with: python -m pip install {package}",
+                     style="red")
+
+    if failures:
+        _message("Result", "install the required packages above, then run poch doctor again.", style="red")
+        return 1
+
+    from agent.config import Config
+    from harness import load_scope
+
+    _section("Optional features")
+    for mod, package, note in [
+        ("rich", "rich", "colored output and live dashboard"),
+        ("anthropic", "anthropic", "Claude provider"),
+        ("openai", "openai", "OpenAI provider"),
+        ("playwright", "playwright", "SPA browser handoff"),
+    ]:
+        if u.find_spec(mod) is not None:
+            _message("Available", f"{package} - {note}", style="green")
+        else:
+            install = f"python -m pip install {package}"
+            if mod == "playwright":
+                install += " then python -m playwright install chromium"
+            _message("Optional", f"{note}; install with: {install}", style="yellow")
 
     # local brain
     reach = False
@@ -298,24 +511,94 @@ def cmd_doctor(args) -> int:
         reach = True
     except Exception:
         pass
-    print(f"{ok if reach else warn}ollama {'reachable' if reach else 'not reachable'} "
-          f"(http://localhost:11434)" + ("" if reach else "  -> start Ollama, or use --provider claude"))
+    if reach:
+        _message("Ollama", "reachable at http://localhost:11434", style="green")
+    else:
+        _message("Ollama", "not reachable (needed only when using the Ollama provider)", style="yellow")
 
-    # PATH / launcher
-    print("\nlauncher:")
+    _section("Launcher")
     on_path = shutil.which("poch")
     if on_path:
-        print(f"{ok}`poch` is on PATH ({on_path})")
+        _message("OK", f"poch is on PATH: {on_path}", style="green")
     else:
-        print(f"{warn}bare `poch` is NOT on PATH")
-        print("       use  .\\poch <command>  (Windows) or  python poch.py <command>")
-        print("       or add Python's Scripts dir to PATH to enable the bare `poch` command")
+        _message("Not on PATH", "use .\\poch <command> on Windows or python poch.py <command>", style="yellow")
 
-    # config files present?
-    print("\nproject:")
-    for f in ("scope.yaml", "agent.yaml", "profile.json"):
-        print(f"{ok if os.path.exists(f) else warn}{f}" +
-              ("" if os.path.exists(f) else "  -> run: poch init"))
+    _section("Project configuration")
+    cfg = None
+    setup_missing = False
+    if os.path.isfile("agent.yaml"):
+        try:
+            cfg = Config.load("agent.yaml")
+            _message("Valid config", f"agent.yaml - {cfg.llm.provider} / {cfg.llm.model}", style="green")
+        except Exception as exc:
+            failures += 1
+            detail, hint = _error_details(exc)
+            _message("Invalid config", detail, style="red")
+            _message("Fix", hint, style="yellow")
+    else:
+        setup_missing = True
+        _message("Missing", "agent.yaml - create it with poch init", style="yellow")
+
+    scope_path = cfg.scope_path if cfg else "scope.yaml"
+    if os.path.isfile(scope_path):
+        try:
+            scope = load_scope(scope_path)
+            _message("Valid scope", f"{scope_path} - {scope.program}: {', '.join(scope.in_scope)}", style="green")
+        except Exception as exc:
+            failures += 1
+            detail, hint = _error_details(exc)
+            _message("Invalid scope", detail, style="red")
+            _message("Fix", hint, style="yellow")
+    else:
+        setup_missing = True
+        _message("Missing", f"{scope_path} - create it with poch init or fix agent.yaml scope_path", style="yellow")
+
+    profile = {}
+    if os.path.isfile("profile.json"):
+        try:
+            with open("profile.json", "r", encoding="utf-8") as f:
+                profile = json.load(f)
+            configured_url = profile.get("start_url") if isinstance(profile, dict) else None
+            _message("Valid profile", f"profile.json{f' - {configured_url}' if configured_url else ''}", style="green")
+        except Exception as exc:
+            failures += 1
+            detail, hint = _error_details(exc)
+            _message("Invalid profile", detail, style="red")
+            _message("Fix", hint, style="yellow")
+    else:
+        profile = {}
+        _message("Missing", "profile.json - optional if agent.yaml contains start_url", style="yellow")
+
+    if cfg:
+        provider = cfg.llm.provider
+        if provider == "ollama" and not reach:
+            failures += 1
+            _message("Provider needs attention", "agent.yaml selects Ollama, but Ollama is not reachable.", style="red")
+            _message("Fix", "Start Ollama, or change llm.provider to claude/openai and configure its API key.", style="yellow")
+        elif provider in ("claude", "openai"):
+            module = "anthropic" if provider == "claude" else "openai"
+            key = cfg.llm.api_key_env or ("ANTHROPIC_API_KEY" if provider == "claude" else "OPENAI_API_KEY")
+            if u.find_spec(module) is None:
+                failures += 1
+                _message("Provider needs attention", f"{provider} is selected but its Python package is missing.", style="red")
+                _message("Fix", f"Install with python -m pip install {module}.", style="yellow")
+            if not os.environ.get(key):
+                failures += 1
+                _message("API key missing", f"Set {key} in your environment; do not put it in agent.yaml.", style="red")
+            _message("Privacy", "target data is sent to the selected cloud model provider", style="yellow")
+
+        profile_url = profile.get("start_url") if isinstance(profile, dict) else None
+        if not cfg.start_url and not profile_url:
+            failures += 1
+            _message("Start URL missing", "set start_url in agent.yaml or profile.json before running", style="red")
+
+    if failures:
+        _message("Result", f"{failures} issue(s) need attention before a run.", style="red")
+        return 1
+    if setup_missing:
+        _message("Result", "setup is incomplete; run poch init, then review scope.yaml.", style="yellow")
+        return 0
+    _message("Result", "environment checks complete; review any missing optional setup above.", style="green")
     return 0
 
 
@@ -346,15 +629,19 @@ def cmd_clean(args) -> int:
     import shutil
     d = args.evidence_dir
     if not os.path.exists(d):
-        print(f"nothing to clean: {d} does not exist")
+        _message("Nothing to clean", f"{d} does not exist", style="yellow")
         return 0
-    if not args.yes and sys.stdin and sys.stdin.isatty():
-        ans = input(f"delete '{d}' (captured traffic, state DB, report)? [y/N] ").strip().lower()
+    if not args.yes:
+        if not sys.stdin or not sys.stdin.isatty():
+            _message("Confirmation required", f"refusing to delete {d} without an interactive prompt", style="yellow", stderr=True)
+            _message("Hint", "Review the path, then rerun with --yes to confirm deletion.", style="yellow", stderr=True)
+            return 2
+        ans = input(f"Delete {d!r} (captured traffic, state database, and report)? [y/N]: ").strip().lower()
         if ans not in ("y", "yes"):
-            print("aborted.")
+            _message("Cancelled", "evidence was not deleted", style="yellow")
             return 1
     shutil.rmtree(d)
-    print(f"removed {d}")
+    _message("Removed", d, style="green")
     return 0
 
 
@@ -381,69 +668,108 @@ def cmd_version(args) -> int:
 # --------------------------------------------------------------------------- #
 # parser
 # --------------------------------------------------------------------------- #
+def _positive_int(value):
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("enter a whole number") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("enter a number greater than zero")
+    return parsed
+
+
+def _port_number(value):
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("enter a port number from 0 to 65535") from exc
+    if not 0 <= parsed <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 0 and 65535")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="poch", description="poc-harness — autonomous, scope-locked AI pentest agent.",
+        prog="poch", description="poc-harness - scope-aware web testing for explicitly authorized targets.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Scope is read from scope.yaml. The agent cannot touch anything it doesn't authorize.")
+        epilog=("Examples:\n"
+                "  poch demo                         Try the offline demo\n"
+                "  poch init                         Create a project config\n"
+                "  poch scope                       Review the configured boundary\n"
+                "  poch run --tui                   Start an authorized run\n"
+                "  poch selftest browser            Check Playwright scope handling\n\n"
+                "Use only assets covered by your written authorization. Scope config is not permission."))
     p.add_argument("-V", "--version", action="version", version=f"poch {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="<command>")
 
-    r = sub.add_parser("run", help="run the autonomous agent against an authorized target")
-    r.add_argument("--config"); r.add_argument("--scope"); r.add_argument("--start-url", dest="start_url")
-    r.add_argument("--goal"); r.add_argument("--provider"); r.add_argument("--model")
-    r.add_argument("--base-url", dest="base_url"); r.add_argument("--evidence-dir", dest="evidence_dir")
-    r.add_argument("--max-steps", dest="max_steps", type=int)
-    r.add_argument("--yes", action="store_true", help="auto-approve sensitive actions (full-auto)")
-    r.add_argument("--tui", action="store_true", help="live dashboard")
-    r.add_argument("--profile", help="target profile JSON")
+    r = sub.add_parser("run", help="run the agent on an authorized target",
+                       description="Run using agent.yaml, scope.yaml, and optional profile.json.")
+    r.add_argument("--config", help="agent config YAML (default: ./agent.yaml if present)")
+    r.add_argument("--scope", help="authorization scope YAML (default: scope.yaml)")
+    r.add_argument("--start-url", dest="start_url", help="override the configured starting URL")
+    r.add_argument("--goal", help="override the configured goal")
+    r.add_argument("--provider", choices=["ollama", "claude", "openai"], help="model provider")
+    r.add_argument("--model", help="model name for the selected provider")
+    r.add_argument("--base-url", dest="base_url", help="provider endpoint (usually Ollama only)")
+    r.add_argument("--evidence-dir", dest="evidence_dir", help="where reports and captured evidence are saved")
+    r.add_argument("--max-steps", dest="max_steps", type=_positive_int, help="maximum agent steps")
+    r.add_argument("--yes", action="store_true",
+                   help="skip all sensitive-action prompts; use only when you intend full autonomy")
+    r.add_argument("--tui", action="store_true", help="show the live terminal dashboard (rich extra)")
+    r.add_argument("--profile", help="target-specific registration/login profile JSON")
     r.set_defaults(func=cmd_run)
 
-    rc = sub.add_parser("recon", help="map a target's attack surface (crawl only)")
+    rc = sub.add_parser("recon", help="crawl an in-scope target without running checks")
     rc.add_argument("start_url", help="where to begin crawling")
-    rc.add_argument("--scope", default="scope.yaml")
-    rc.add_argument("--evidence-dir", dest="evidence_dir", default="evidence")
-    rc.add_argument("--state"); rc.add_argument("--max-pages", dest="max_pages", type=int, default=25)
+    rc.add_argument("--scope", default="scope.yaml", help="scope YAML (default: scope.yaml)")
+    rc.add_argument("--evidence-dir", dest="evidence_dir", default="evidence", help="output folder (default: evidence)")
+    rc.add_argument("--state", help="SQLite state database (default: EVIDENCE_DIR/state.db)")
+    rc.add_argument("--max-pages", dest="max_pages", type=_positive_int, default=25,
+                    help="maximum pages to fetch (default: 25)")
     rc.set_defaults(func=cmd_recon)
 
-    rp = sub.add_parser("report", help="build the Markdown report from an evidence dir")
-    rp.add_argument("evidence_dir", nargs="?", default="evidence")
+    rp = sub.add_parser("report", help="write a Markdown report from saved evidence")
+    rp.add_argument("evidence_dir", nargs="?", default="evidence", help="evidence folder (default: evidence)")
     rp.set_defaults(func=cmd_report)
 
-    sc = sub.add_parser("scope", help="validate and show what a scope.yaml allows/blocks")
-    sc.add_argument("--scope", default="scope.yaml")
-    sc.add_argument("--test", help="a URL to test against the scope")
+    sc = sub.add_parser("scope", help="review scope rules and check a URL without sending a request")
+    sc.add_argument("--scope", default="scope.yaml", help="scope YAML (default: scope.yaml)")
+    sc.add_argument("--test", help="URL to check locally against scope rules")
     sc.set_defaults(func=cmd_scope)
 
-    st = sub.add_parser("state", help="inspect an evidence/state.db")
-    st.add_argument("db", nargs="?", default=os.path.join("evidence", "state.db"))
+    st = sub.add_parser("state", help="summarize saved run state and findings")
+    st.add_argument("db", nargs="?", default=os.path.join("evidence", "state.db"),
+                    help="SQLite file (default: evidence/state.db)")
     st.set_defaults(func=cmd_state)
 
-    oa = sub.add_parser("oast", help="start a standalone out-of-band callback listener")
-    oa.add_argument("--bind", default="127.0.0.1"); oa.add_argument("--port", type=int, default=0)
-    oa.add_argument("--public-base", dest="public_base", default="")
+    oa = sub.add_parser("oast", help="listen for authorized out-of-band test callbacks")
+    oa.add_argument("--bind", default="127.0.0.1", help="local interface to listen on (default: 127.0.0.1)")
+    oa.add_argument("--port", type=_port_number, default=0, help="local port (default: choose a free port)")
+    oa.add_argument("--public-base", dest="public_base", default="",
+                    help="public callback URL for authorized remote targets")
     oa.set_defaults(func=cmd_oast)
 
-    ini = sub.add_parser("init", help="scaffold scope.yaml / agent.yaml / profile.json here")
-    ini.add_argument("--force", action="store_true", help="overwrite existing files")
-    ini.add_argument("--defaults", action="store_true", help="skip prompts, write templates")
+    ini = sub.add_parser("init", help="walk through setup and create project config files")
+    ini.add_argument("--force", action="store_true", help="replace any existing config files")
+    ini.add_argument("--defaults", action="store_true", help="non-interactively write starter templates")
     ini.set_defaults(func=cmd_init)
 
-    dm = sub.add_parser("demo", help="run the agent against a safe built-in target (no config)")
-    dm.add_argument("--no-tui", dest="no_tui", action="store_true", help="plain output, no dashboard")
+    dm = sub.add_parser("demo", help="try the built-in offline demo; no target or API key needed")
+    dm.add_argument("--no-tui", dest="no_tui", action="store_true", help="use plain output instead of the dashboard")
     dm.set_defaults(func=cmd_demo)
 
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
     dr.set_defaults(func=cmd_doctor)
 
-    cl = sub.add_parser("clean", help="delete an evidence directory (traffic, state, report)")
-    cl.add_argument("evidence_dir", nargs="?", default="evidence")
-    cl.add_argument("--yes", action="store_true", help="don't prompt")
+    cl = sub.add_parser("clean", help="delete saved traffic, state, and reports")
+    cl.add_argument("evidence_dir", nargs="?", default="evidence", help="folder to remove (default: evidence)")
+    cl.add_argument("--yes", action="store_true", help="confirm deletion without prompting")
     cl.set_defaults(func=cmd_clean)
 
-    sel = sub.add_parser("selftest", help="run the self-tests (all = the offline suites)")
+    sel = sub.add_parser("selftest", help="run offline checks or the optional Playwright browser test")
     sel.add_argument("suite", nargs="?", default="all",
-                     choices=["all", "agent", "features", "advanced", "security", "browser"])
+                     choices=["all", "agent", "features", "advanced", "security", "browser"],
+                     help="suite: all (offline), agent, features, advanced, security, or browser")
     sel.set_defaults(func=cmd_selftest)
 
     v = sub.add_parser("version", help="show version + environment")
@@ -456,15 +782,27 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         _print_banner()
-        print("getting started:")
-        print("  poch demo      see it work on a safe built-in target (no setup)")
-        print("  poch doctor    check your environment + setup")
-        print("  poch init      set up your program (scope + config), then just:")
-        print("  poch run       run the agent (auto-uses ./agent.yaml + ./profile.json)")
-        print("\n(on Windows use  .\\poch <command>  if the bare `poch` isn't found)\n")
+        _section("Getting started")
+        print("  poch demo       Try the offline demo; no target or model setup needed")
+        print("  poch doctor     Check dependencies and project config")
+        print("  poch init       Set up this program's scope and config")
+        print("  poch run --tui  Run after reviewing the scope")
+        print("\nOn Windows without PATH setup, use .\\poch <command> or python poch.py <command>.\n")
         parser.print_help()
         return 0
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        _message("Interrupted", "stopped by user", style="yellow", stderr=True)
+        return 130
+    except Exception as exc:
+        if os.environ.get("POCH_DEBUG") == "1":
+            raise
+        detail, hint = _error_details(exc)
+        _message("Error", detail, style="red", stderr=True)
+        if hint:
+            _message("Hint", hint, style="yellow", stderr=True)
+        return 1
 
 
 # --------------------------------------------------------------------------- #
@@ -479,9 +817,10 @@ def _read_example(name, fallback):
 
 
 def _fill_scope(program, hosts):
-    host_yaml = "\n".join(f'  - "{h}"' for h in hosts)
+    host_yaml = "\n".join(f"  - {json.dumps(h, ensure_ascii=False)}" for h in hosts)
+    program_yaml = json.dumps(program, ensure_ascii=False)
     return (f'# AUTHORIZATION CONTRACT - generated by `poch init`. Verify before running.\n'
-            f'program: "{program}"\npolicy_url: ""\n'
+            f'program: {program_yaml}\npolicy_url: ""\n'
             f'authorization: >\n  Testing limited to the in-scope hosts below, '
             f"within the program's rules.\n\n"
             f"in_scope_hosts:\n{host_yaml}\n\nout_of_scope_hosts: []\n\n"
@@ -492,9 +831,9 @@ def _fill_scope(program, hosts):
 
 def _fill_agent(start_url, provider, model):
     return (f'goal: "Map the attack surface and safely test for access-control (IDOR) issues."\n'
-            f'start_url: "{start_url}"\nscope_path: "scope.yaml"\n'
+            f'start_url: {json.dumps(start_url, ensure_ascii=False)}\nscope_path: "scope.yaml"\n'
             f'evidence_dir: "evidence"\nstate_path: "evidence/state.db"\n'
-            f'llm:\n  provider: "{provider}"\n  model: "{model}"\n'
+            f'llm:\n  provider: {json.dumps(provider)}\n  model: {json.dumps(model)}\n'
             f'  base_url: "http://localhost:11434"\n'
             f'limits:\n  max_steps: 40\nautonomy:\n  auto_approve: false\n')
 

@@ -110,11 +110,13 @@ Not required — `python poch.py <command>` (or `.\poch <command>`) works straig
 ## Run it for real (authorized targets only)
 ```bash
 poch init                 # interactive: asks program name, hosts, start URL, brain
-# double-check scope.yaml — nothing runs outside it
+poch scope                # inspect the allowed hosts, paths, and request limits
+poch doctor               # check provider, dependencies, and project config
 poch run --tui            # auto-uses ./agent.yaml + ./profile.json from init
 #   --yes                                   full-auto (skip approvals)
 #   --provider claude --model claude-opus-5   stronger brain (set ANTHROPIC_API_KEY)
 ```
+Review `scope.yaml` against the program policy before running. Scope config is a technical boundary, not authorization.
 Or try a legal practice target right now — see [`templates/`](templates/) (OWASP Juice Shop, DVWA).
 
 ## CLI (`poch`)

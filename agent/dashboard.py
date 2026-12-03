@@ -61,14 +61,22 @@ class Dashboard:
                     s["thought"] = (ev.get("thought") or "")[:60]
                 elif k == "scope":
                     s["scope"] = "allow" if ev.get("allowed") else "DENY"
+                    if not ev.get("allowed"):
+                        s["detail"] = (ev.get("reason") or "blocked")[:100]
                 elif k == "verdict":
                     r = ev.get("result") or {}
                     if "confirmed" in r:
                         s["result"] = "CONFIRMED" if r.get("confirmed") else "clear"
+                        s["detail"] = (r.get("url") or "")[:100]
                     elif r.get("ok"):
                         s["result"] = "ok"
+                        if "pages_crawled" in r:
+                            s["detail"] = f"{r['pages_crawled']} pages, {r.get('forms_found', 0)} forms"
+                        elif "status" in r:
+                            s["detail"] = f"HTTP {r['status']}"
                     else:
                         s["result"] = "err"
+                        s["detail"] = (r.get("error") or "action failed")[:100]
                     self.counts = ev.get("counts", self.counts)
         elif k == "end":
             self.done = True
@@ -85,7 +93,7 @@ class Dashboard:
             style = "bold black on green" if on else ("green" if self.done else "dim")
             t.append(f" {stage} ", style=style)
             if i < len(STAGES) - 1:
-                t.append(" → ", style="dim")
+                t.append(" -> ", style="dim")
         return t
 
     def _steps_table(self) -> Table:
@@ -94,16 +102,17 @@ class Dashboard:
         tb.add_column("action", ratio=2)
         tb.add_column("scope", width=7)
         tb.add_column("verdict", width=10)
-        tb.add_column("thought", ratio=3, style="dim")
+        tb.add_column("note", ratio=3, style="dim")
         for step in sorted(self.steps)[-12:]:
             s = self.steps[step]
             scope_style = "red" if s.get("scope") == "DENY" else "green"
             res = s.get("result", "")
             res_style = {"CONFIRMED": "bold red", "clear": "green",
                          "ok": "cyan", "err": "yellow"}.get(res, "")
+            note = s.get("detail") or s.get("thought", "")
             tb.add_row(str(step), s.get("action", ""),
                        Text(s.get("scope", ""), style=scope_style),
-                       Text(res, style=res_style), s.get("thought", ""))
+                       Text(res, style=res_style), note)
         return tb
 
     def _render(self):
@@ -123,7 +132,7 @@ class Dashboard:
         body = [head, goal, Text(""), self._pipeline(), Text(""),
                 self._steps_table(), Text(""), countline]
         if self.done:
-            body.append(Text(f"\n✓ finished — {self.summary}", style="bold green"))
+            body.append(Text(f"\nfinished - {self.summary}", style="bold green"))
         return Panel(Group(*body), title="AUTONOMOUS PENTEST AGENT",
                      border_style="green" if self.done else "cyan")
 

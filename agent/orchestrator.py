@@ -142,7 +142,7 @@ class Orchestrator:
             self.state.record_event(step, "plan", {"thought": thought, "action": name, "args": args})
             self._emit("plan", step=step, action=name, thought=thought, args=args)
             if not self.observer:
-                print(f"  step {step}: {name}  — {thought[:80]}")
+                print(f"  step {step}: {name}  - {thought[:80]}")
 
             if name not in self.toolbox:
                 last_obs = {"ok": False, "error": f"unknown tool {name!r}. "
@@ -153,6 +153,10 @@ class Orchestrator:
             self._emit("scope", step=step, action=name, allowed=allowed, reason=reason)
             if not allowed:
                 last_obs = {"ok": False, "error": f"action denied by governance: {reason}"}
+                if not self.observer:
+                    print(f"    blocked: {reason}")
+                self._emit("verdict", step=step, action=name, result=last_obs,
+                           counts=self.state.counts())
                 continue
 
             tool = self.toolbox[name]
@@ -162,13 +166,33 @@ class Orchestrator:
             except TypeError as e:
                 last_obs = {"ok": False, "error": f"bad args for {name}: {e}. Expected: {list(tool.args)}"}
                 self.state.record_event(step, "tool_error", {"tool": name, "error": str(e)})
+                if not self.observer:
+                    print(f"    action error: {last_obs['error']}")
+                self._emit("verdict", step=step, action=name, result=last_obs,
+                           counts=self.state.counts())
                 continue
             except Exception as e:
                 last_obs = {"ok": False, "error": f"{name} failed: {e}"}
                 self.state.record_event(step, "tool_error", {"tool": name, "error": str(e)})
+                if not self.observer:
+                    print(f"    action error: {last_obs['error']}")
+                self._emit("verdict", step=step, action=name, result=last_obs,
+                           counts=self.state.counts())
                 continue
 
             last_obs = result
+            if not self.observer:
+                if result.get("confirmed") is not None:
+                    label = "CONFIRMED" if result["confirmed"] else "not confirmed"
+                    print(f"    {label}" + (f": {result['url']}" if result.get("url") else ""))
+                elif not result.get("ok", True):
+                    print(f"    not run: {result.get('error', 'action could not run')}")
+                elif "pages_crawled" in result:
+                    print(f"    crawled {result['pages_crawled']} pages; found {result.get('forms_found', 0)} forms")
+                elif "status" in result:
+                    print(f"    HTTP {result['status']}")
+                elif result.get("finished"):
+                    print(f"    finished: {result.get('summary', '')}")
             self.state.record_event(step, "observe", {"tool": name, "result": result})
             self._emit("verdict", step=step, action=name, result=result,
                        counts=self.state.counts())
