@@ -24,6 +24,7 @@ sys.path.insert(0, ROOT)
 
 from agent.config import Config
 from agent.orchestrator import Orchestrator
+from cli.output import render_run_result
 import importlib.util
 
 # load the mock target module by path
@@ -111,14 +112,15 @@ def main():
     finally:
         server.shutdown()
 
-    print("\n--- RESULT ---")
-    print(result)
-
     counts = result["counts"]
     ok = (counts["confirmed_findings"] >= 2 and counts["pages"] >= 1
           and counts["identities"] >= 2 and os.path.exists(result["report"]))
-    print("\nPASS" if ok else "\nFAIL", "— confirmed findings:", counts["confirmed_findings"],
-          "| pages:", counts["pages"], "| identities:", counts["identities"])
+    render_run_result(
+        result,
+        state_path=cfg.state_path,
+        title="Offline demo",
+        outcome="PASS" if ok else "FAIL",
+    )
     return 0 if ok else 1
 
 

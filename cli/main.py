@@ -175,33 +175,16 @@ def cmd_run(args) -> int:
         _message("Approvals", "sensitive actions will ask before running")
     print()
 
+    from .output import finding_cursor
+    finding_after = finding_cursor(cfg.state_path)
     result = execute(cfg, profile, tui=args.tui)
-    _render_result(result)
+    _render_result(result, state_path=cfg.state_path, finding_after=finding_after)
     return 0
 
 
-def _render_result(result):
-    c = _console()
-    counts = result.get("counts", {})
-    if c:
-        from rich.table import Table
-        t = Table(title="run complete", title_style="bold green")
-        t.add_column("metric"); t.add_column("value", justify="right")
-        for k in ("steps", "summary"):
-            if k in result:
-                t.add_row(k, str(result[k]))
-        for k, v in counts.items():
-            t.add_row(k, str(v))
-        t.add_row("report", result.get("report", ""))
-        c.print(t)
-    else:
-        _section("Run complete")
-        print(f"Summary: {result.get('summary', 'No summary returned.')}")
-        if "steps" in result:
-            print(f"Steps:   {result['steps']}")
-        for key, value in counts.items():
-            print(f"{key.replace('_', ' ').title()}: {value}")
-        print(f"Report:  {result.get('report', 'not generated')}")
+def _render_result(result, *, state_path=None, finding_after=None):
+    from .output import render_run_result
+    render_run_result(result, state_path=state_path, finding_after=finding_after)
 
 
 def cmd_recon(args) -> int:
@@ -455,9 +438,20 @@ def cmd_init(args) -> int:
 
 def cmd_demo(args) -> int:
     import subprocess
-    _print_banner()
-    print("Running the agent end-to-end against a SAFE built-in target "
-          "(loopback mock, no config, no API key)...\n")
+    console = _console()
+    if console:
+        from rich.panel import Panel
+        from rich.text import Text
+        console.print(Panel(
+            Text("A scripted agent run against a deliberately vulnerable loopback app.\n"
+                 "No live target, account, API key, or model is used.", style="dim"),
+            title="POCH / OFFLINE DEMO",
+            border_style="cyan",
+            padding=(1, 2),
+        ))
+    else:
+        print("\nPOCH / OFFLINE DEMO")
+        print("Scripted run on a local mock; no live target, API key, or model.\n")
     cmd = [sys.executable, os.path.join(_selftest_dir(), "run_agent_selftest.py")]
     if not args.no_tui:
         cmd.append("--tui")
@@ -755,7 +749,8 @@ def build_parser() -> argparse.ArgumentParser:
     ini.set_defaults(func=cmd_init)
 
     dm = sub.add_parser("demo", help="try the built-in offline demo; no target or API key needed")
-    dm.add_argument("--no-tui", dest="no_tui", action="store_true", help="use plain output instead of the dashboard")
+    dm.add_argument("--no-tui", dest="no_tui", action="store_true",
+                    help="skip live updates and show the final summary")
     dm.set_defaults(func=cmd_demo)
 
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")

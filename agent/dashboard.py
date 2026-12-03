@@ -16,8 +16,11 @@ Wiring:
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
+import time
 
 try:
+    from rich import box
     from rich.console import Console, Group
     from rich.panel import Panel
     from rich.table import Table
@@ -44,17 +47,22 @@ class Dashboard:
         self.done = False
         self.summary = ""
         self._live = None
+        self.started_at = None
+        self.elapsed = 0.0
+        self.current_step = 0
 
     # -- event intake ------------------------------------------------------ #
     def handle(self, ev: dict):
         k = ev.get("kind")
         if k == "start":
+            self.started_at = time.monotonic()
             self.header.update({x: ev.get(x, self.header.get(x)) for x in
                                 ("program", "provider", "model", "goal", "max_steps")})
         elif k in _KIND_TO_STAGE:
             self.active = _KIND_TO_STAGE[k]
             step = ev.get("step")
             if step is not None:
+                self.current_step = max(self.current_step, int(step))
                 s = self.steps.setdefault(step, {"action": "", "scope": "", "result": ""})
                 if k == "plan":
                     s["action"] = ev.get("action", "")
@@ -80,6 +88,8 @@ class Dashboard:
                     self.counts = ev.get("counts", self.counts)
         elif k == "end":
             self.done = True
+            if self.started_at is not None:
+                self.elapsed = time.monotonic() - self.started_at
             self.summary = ev.get("summary", "")
             self.counts = ev.get("counts", self.counts)
             self.active = None
@@ -97,7 +107,7 @@ class Dashboard:
         return t
 
     def _steps_table(self) -> Table:
-        tb = Table(expand=True, highlight=True)
+        tb = Table(expand=True, highlight=True, box=box.SIMPLE_HEAD)
         tb.add_column("#", width=4, justify="right")
         tb.add_column("action", ratio=2)
         tb.add_column("scope", width=7)
@@ -118,22 +128,40 @@ class Dashboard:
     def _render(self):
         h = self.header
         head = Text.assemble(
-            ("poc-harness agent", "bold"),
-            (f"   program: {h['program']}", ""),
-            (f"   brain: {h['provider']}/{h['model']}", "cyan"),
+            ("POCH", "bold cyan"),
+            (f"   {h['program']}", "bold"),
+            (f"   {h['provider']} / {h['model']}", "dim"),
         )
         goal = Text(f"goal: {h['goal']}", style="italic dim")
         c = self.counts or {}
-        countline = Text(
-            f"pages {c.get('pages',0)}  endpoints {c.get('endpoints',0)}  "
-            f"identities {c.get('identities',0)}  findings {c.get('findings',0)} "
-            f"(confirmed {c.get('confirmed_findings',0)})",
-            style="bold")
-        body = [head, goal, Text(""), self._pipeline(), Text(""),
-                self._steps_table(), Text(""), countline]
+        total_steps = max(1, int(h.get("max_steps") or 1))
+        progress_steps = min(self.current_step, total_steps)
+        progress_width = 22
+        filled = round(progress_width * progress_steps / total_steps)
+        elapsed = self.elapsed or (time.monotonic() - self.started_at if self.started_at else 0.0)
+        progress = Text.assemble(
+            (f"Step {progress_steps}/{total_steps}  ", "bold"),
+            ("#" * filled, "cyan"),
+            ("-" * (progress_width - filled), "dim"),
+            (f"  {elapsed:.1f}s", "dim"),
+        )
+        stats = Table.grid(expand=True, padding=(0, 2))
+        for _ in range(4):
+            stats.add_column(justify="center", ratio=1)
+        stat_values = [
+            ("PAGES", c.get("pages", 0)),
+            ("ENDPOINTS", c.get("endpoints", 0)),
+            ("IDENTITIES", c.get("identities", 0)),
+            ("CONFIRMED", c.get("confirmed_findings", 0)),
+        ]
+        stats.add_row(*(Text.assemble((str(value), "bold cyan"), (f"\n{label}", "dim"))
+                        for label, value in stat_values))
+        body = [head, goal, Text(""), progress, self._pipeline(), Text(""),
+                self._steps_table(), Text(""), stats]
         if self.done:
-            body.append(Text(f"\nfinished - {self.summary}", style="bold green"))
-        return Panel(Group(*body), title="AUTONOMOUS PENTEST AGENT",
+            body.append(Text(f"\n{self.summary}", style="bold green"))
+            body.append(Text(f"Report: {os.path.join(self.cfg.evidence_dir, 'report.md')}", style="dim"))
+        return Panel(Group(*body), title="POCH / LIVE RUN",
                      border_style="green" if self.done else "cyan")
 
     def _refresh(self):

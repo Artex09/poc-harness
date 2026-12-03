@@ -9,20 +9,25 @@ the way a triager wants to see it — with the raw request/response — and stop
 It is a careful tool, not a magic shield — read **[Limits & honest caveats](#limits--honest-caveats)** before you point it at anything.
 
 ```text
-┌───────────────────────────── AUTONOMOUS PENTEST AGENT ─────────────────────────────┐
-│ poc-harness agent   program: MockShop   brain: ollama/qwen35-9b-256k                │
-│ goal: map the surface and safely confirm access-control + injection issues          │
-│                                                                                     │
-│   Plan  →  ScopeCheck  →  Act  →  Verdict                                            │
-│ ┌──────┬──────────────────────┬─────────┬────────────┬────────────────────────────┐ │
-│ │    # │ action               │ scope   │ verdict    │ thought                    │ │
-│ │    1 │ recon_crawl          │ allow   │ ok         │ map the surface            │ │
-│ │    5 │ check_idor           │ allow   │ CONFIRMED  │ cross-account object read  │ │
-│ │    7 │ check_idor_semantic  │ allow   │ CONFIRMED  │ marker-free IDOR via diff  │ │
-│ │    8 │ check_blind_oast     │ allow   │ CONFIRMED  │ blind SSRF via callback    │ │
-│ └──────┴──────────────────────┴─────────┴────────────┴────────────────────────────┘ │
-│ pages 4  endpoints 1  identities 3  findings 4 (confirmed 4)                         │
-└─────────────────────────────────────────────────────────────────────────────────────┘
+╭────────────────────────────── POCH / LIVE RUN ────────────────────────────────────╮
+│ POCH   MockShop   ollama / qwen35-9b-256k                                          │
+│ Goal: map the surface and safely confirm access-control and injection issues      │
+│ Step 8/40  ##################----  2.4s                                           │
+│ Plan  ->  ScopeCheck  ->  Act  ->  Verdict                                         │
+│ #  action              scope    verdict       note                                │
+│ 5  check_idor          allow    CONFIRMED     /v1/orders/{id}                      │
+│ 7  check_idor_semantic allow    CONFIRMED     marker-free response comparison     │
+│ 8  check_blind_oast    allow    CONFIRMED     callback received                    │
+│                                                                                   │
+│       4                 1                 3                 4                     │
+│     PAGES           ENDPOINTS         IDENTITIES         CONFIRMED                 │
+╰───────────────────────────────────────────────────────────────────────────────────╯
+
+╭ Offline demo [PASS] ──────────────────────────────────────────────────────────────╮
+│ Confirmed IDOR, reflected XSS, and blind SSRF on the safe loopback mock.           │
+│ Steps 9   Pages 4   Endpoints 1   Test identities 3   Confirmed findings 4          │
+│ Report: .../poch_selftest/agent_evidence/report.md                                 │
+╰───────────────────────────────────────────────────────────────────────────────────╯
 ```
 *Record your own GIF in one command — see [`docs/DEMO.md`](docs/DEMO.md): `python selftest/run_agent_selftest.py --tui`.*
 
