@@ -9,7 +9,8 @@ machine.
 
 | Version | Supported |
 |---------|-----------|
-| 0.3.x   | ✅ |
+| 0.4.x   | ✅ |
+| 0.3.x   | ❌ |
 | < 0.3   | ❌ |
 
 ## Reporting a vulnerability in the tool

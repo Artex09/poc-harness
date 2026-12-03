@@ -100,12 +100,16 @@ python poch.py doctor      # check your setup (brain, deps, PATH)
 ```
 On Windows you can use the bundled launcher — `.\poch demo`, `.\poch doctor` — no install, no PATH setup.
 
-## Install (optional)
+## Install
 ```bash
-pip install -e .            # installs the `poch` command (+ requests/lxml/httpx/pyyaml)
-pip install -e ".[all]"     # also rich (TUI), anthropic/openai, playwright (SPA handoff)
+python -m pip install poc-harness
+python -m pip install "poc-harness[all]"  # TUI, cloud LLM providers, and browser support
 ```
-Not required — `python poch.py <command>` (or `.\poch <command>`) works straight from a clone.
+
+The base install includes the `poch` command and required HTTP/YAML/HTML packages.
+The `all` extra adds Rich for the dashboard, Anthropic/OpenAI clients, and Playwright
+for SPA browser handoff. Install Chromium separately with `python -m playwright install chromium`.
+For development from a clone, use `python -m pip install -e .` (or `python -m pip install -e ".[all]"`).
 
 ## Run it for real (authorized targets only)
 ```bash

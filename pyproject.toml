@@ -5,12 +5,31 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "poc-harness"
 version = "0.4.0"
-description = "Autonomous, scope-locked AI pentest agent that confirms bugs with evidence — engineered to minimize bug-bounty ban risk."
+description = "Scope-enforced AI-assisted web security testing with evidence capture and human approvals."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
+authors = [{ name = "Artex09" }]
 keywords = ["security", "bug-bounty", "pentest", "agent", "llm", "idor", "oast"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = ["requests", "pyyaml", "lxml", "httpx"]
+
+[project.urls]
+Homepage = "https://github.com/Artex09/poc-harness"
+Repository = "https://github.com/Artex09/poc-harness"
+Issues = "https://github.com/Artex09/poc-harness/issues"
+Changelog = "https://github.com/Artex09/poc-harness/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 llm = ["anthropic", "openai"]

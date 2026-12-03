@@ -6,7 +6,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-01
+## [0.4.0] - 2026-12-03
+
+### Packaging
+- First public PyPI release: install with `python -m pip install poc-harness`; optional
+  integrations are available with `python -m pip install "poc-harness[all]"`.
 
 ### Added
 - **CI** (`.github/workflows/ci.yml`): runs every self-test suite on a *minimal*
