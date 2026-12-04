@@ -431,31 +431,9 @@ def cmd_init(args) -> int:
     print("\nNext steps")
     print("  1. poch scope --scope scope.yaml   Review what the scope allows")
     print("  2. poch doctor                     Check your local setup")
-    print("  3. poch demo                       Try the offline demo")
+    print("  3. poch selftest agent             Try the offline loopback run")
     print("  4. poch run                        Start an authorized run (live TUI by default)")
     return 0
-
-
-def cmd_demo(args) -> int:
-    import subprocess
-    console = _console()
-    if console:
-        from rich.panel import Panel
-        from rich.text import Text
-        console.print(Panel(
-            Text("A scripted agent run against a deliberately vulnerable loopback app.\n"
-                 "No live target, account, API key, or model is used.", style="dim"),
-            title="POCH / OFFLINE DEMO",
-            border_style="cyan",
-            padding=(1, 2),
-        ))
-    else:
-        print("\nPOCH / OFFLINE DEMO")
-        print("Scripted run on a local mock; no live target, API key, or model.\n")
-    cmd = [sys.executable, os.path.join(_selftest_dir(), "run_agent_selftest.py")]
-    if not args.no_tui:
-        cmd.append("--tui")
-    return subprocess.run(cmd).returncode
 
 
 def cmd_doctor(args) -> int:
@@ -466,7 +444,8 @@ def cmd_doctor(args) -> int:
     _section("Required packages")
     failures = 0
     for mod, package in [("requests", "requests"), ("yaml", "pyyaml"),
-                         ("lxml", "lxml"), ("httpx", "httpx")]:
+                         ("lxml", "lxml"), ("httpx", "httpx"),
+                         ("rich", "rich")]:
         present = u.find_spec(mod) is not None
         if present:
             _message("OK", f"{package} is installed", style="green")
@@ -484,7 +463,6 @@ def cmd_doctor(args) -> int:
 
     _section("Optional features")
     for mod, package, note in [
-        ("rich", "rich", "colored output and live dashboard"),
         ("anthropic", "anthropic", "Claude provider"),
         ("openai", "openai", "OpenAI provider"),
         ("playwright", "playwright", "SPA browser handoff"),
@@ -687,7 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="poch", description="poc-harness - scope-aware web testing for explicitly authorized targets.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=("Examples:\n"
-                "  poch demo                         Try the offline demo\n"
+                "  poch selftest agent              Try the offline loopback run\n"
                 "  poch init                         Create a project config\n"
                 "  poch scope                       Review the configured boundary\n"
                 "  poch run                         Start an authorized run (live TUI by default)\n"
@@ -752,11 +730,6 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--defaults", action="store_true", help="non-interactively write starter templates")
     ini.set_defaults(func=cmd_init)
 
-    dm = sub.add_parser("demo", help="try the built-in offline demo; no target or API key needed")
-    dm.add_argument("--no-tui", dest="no_tui", action="store_true",
-                    help="skip live updates and show the final summary")
-    dm.set_defaults(func=cmd_demo)
-
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
     dr.set_defaults(func=cmd_doctor)
 
@@ -782,7 +755,7 @@ def main(argv=None) -> int:
     if not getattr(args, "func", None):
         _print_banner()
         _section("Getting started")
-        print("  poch demo       Try the offline demo; no target or model setup needed")
+        print("  poch selftest agent  Try an offline loopback run; no target or model needed")
         print("  poch doctor     Check dependencies and project config")
         print("  poch init       Set up this program's scope and config")
         print("  poch run        Run after reviewing the scope (live TUI by default)")

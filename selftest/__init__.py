@@ -1,7 +1,7 @@
 """Offline self-test suites + the loopback mock target.
 
-This package ships with the wheel so `poch demo` and `poch selftest` work from an
-installed copy, not just from a git checkout. The suites load the mock target and
+This package ships with the wheel so `poch selftest` works from an installed copy,
+not just from a git checkout. The suites load the mock target and
 `scope.yaml` from this directory and write their evidence to a writable temp dir
 (see `selftest_evidence_dir`), never into the install tree.
 """

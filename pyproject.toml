@@ -43,7 +43,7 @@ poch = "cli.main:main"
 
 [tool.setuptools]
 py-modules = ["harness", "report"]
-# `selftest` ships so `poch demo` / `poch selftest` work from an installed wheel.
+# `selftest` ships so offline checks work from an installed wheel.
 packages = ["agent", "recon", "identity", "oast", "checks", "cli", "selftest"]
 
 [tool.setuptools.package-data]

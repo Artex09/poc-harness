@@ -99,10 +99,10 @@ and writes a Markdown report (its path is printed at the end).
 
 ## Quick start
 ```bash
-python poch.py demo        # watch it confirm 4 bug classes on a safe built-in target
+python poch.py selftest agent  # safe loopback run; no live target or model needed
 python poch.py doctor      # check your setup (brain, deps, PATH)
 ```
-On Windows you can use the bundled launcher — `.\poch demo`, `.\poch doctor` — no install, no PATH setup.
+On Windows you can use the bundled launcher — `.\poch selftest agent`, `.\poch doctor` — no install, no PATH setup.
 
 ## Install
 ```bash
@@ -130,7 +130,6 @@ Or try a legal practice target right now — see [`templates/`](templates/) (OWA
 
 ## CLI (`poch`)
 ```
-poch demo       run the agent on a safe built-in target — zero setup
 poch doctor     check environment + setup and suggest fixes
 poch init       set up a program (scope + config), interactively
 poch run        run the autonomous agent with the live TUI (auto-uses ./agent.yaml + ./profile.json)
@@ -140,7 +139,7 @@ poch scope      validate and show what a scope.yaml allows / blocks
 poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
 poch clean      delete an evidence directory (captured traffic, state, report)
-poch selftest   run the self-tests (all = offline: agent | features | advanced | security; or browser)
+poch selftest   run offline checks (agent | features | advanced | security) or browser integration
 poch version    show version + environment
 ```
 `poch <command> -h` for options. On Windows use `.\poch <command>` (bundled launcher) if the

@@ -10,7 +10,7 @@ python selftest/run_agent_selftest.py --tui
 That renders the live pipeline, step progress, elapsed time, and run metrics. The
 finished screen lists confirmed checks and the report path. The report is written
 under the system temporary directory at `poch_selftest/agent_evidence/report.md`,
-so the demo also works from an installed, read-only package.
+so the self-test also works from an installed, read-only package.
 
 ## Capture it (Windows)
 - **ScreenToGif** (free): record the Windows Terminal window running the command, trim, export GIF.
