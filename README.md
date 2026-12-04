@@ -108,12 +108,12 @@ On Windows you can use the bundled launcher — `.\poch demo`, `.\poch doctor` �
 ## Install
 ```bash
 python -m pip install poc-harness
-python -m pip install "poc-harness[all]"  # TUI, cloud LLM providers, and browser support
+python -m pip install "poc-harness[all]"  # cloud LLM providers and browser support
 ```
 
-The base install includes the `poch` command and required HTTP/YAML/HTML packages.
-The `all` extra adds Rich for the dashboard, Anthropic/OpenAI clients, and Playwright
-for SPA browser handoff. Install Chromium separately with `python -m playwright install chromium`.
+The base install includes the `poch` command, the live Rich dashboard, and required HTTP/YAML/HTML packages.
+The `all` extra adds Anthropic/OpenAI clients and Playwright for SPA browser handoff.
+Install Chromium separately with `python -m playwright install chromium`.
 For development from a clone, use `python -m pip install -e .` (or `python -m pip install -e ".[all]"`).
 
 ## Run it for real (authorized targets only)
@@ -121,7 +121,8 @@ For development from a clone, use `python -m pip install -e .` (or `python -m pi
 poch init                 # interactive: asks program name, hosts, start URL, brain
 poch scope                # inspect the allowed hosts, paths, and request limits
 poch doctor               # check provider, dependencies, and project config
-poch run --tui            # auto-uses ./agent.yaml + ./profile.json from init
+poch run                  # live dashboard; auto-uses ./agent.yaml + ./profile.json from init
+#   --no-tui                                plain output for logs or scripts
 #   --yes                                   full-auto (skip approvals)
 #   --provider claude --model claude-opus-5   stronger brain (set ANTHROPIC_API_KEY)
 ```
@@ -133,7 +134,7 @@ Or try a legal practice target right now — see [`templates/`](templates/) (OWA
 poch demo       run the agent on a safe built-in target — zero setup
 poch doctor     check environment + setup and suggest fixes
 poch init       set up a program (scope + config), interactively
-poch run        run the autonomous agent (auto-uses ./agent.yaml + ./profile.json)
+poch run        run the autonomous agent with the live TUI (auto-uses ./agent.yaml + ./profile.json)
 poch recon      map a target's attack surface (crawl only)
 poch report     build the Markdown report from an evidence dir
 poch scope      validate and show what a scope.yaml allows / blocks

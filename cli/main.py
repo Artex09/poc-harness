@@ -3,7 +3,7 @@ poch — the poc-harness CLI.
 
 A single entry point with subcommands, the way a real tool works:
 
-    poch run        run the autonomous agent against an authorized target
+    poch run        run the autonomous agent against an authorized target (live TUI by default)
     poch recon      map a target's attack surface (crawl only)
     poch report     build the Markdown report from an evidence directory
     poch scope      validate and show what a scope.yaml allows / blocks
@@ -432,7 +432,7 @@ def cmd_init(args) -> int:
     print("  1. poch scope --scope scope.yaml   Review what the scope allows")
     print("  2. poch doctor                     Check your local setup")
     print("  3. poch demo                       Try the offline demo")
-    print("  4. poch run --tui                  Start an authorized run")
+    print("  4. poch run                        Start an authorized run (live TUI by default)")
     return 0
 
 
@@ -690,7 +690,7 @@ def build_parser() -> argparse.ArgumentParser:
                 "  poch demo                         Try the offline demo\n"
                 "  poch init                         Create a project config\n"
                 "  poch scope                       Review the configured boundary\n"
-                "  poch run --tui                   Start an authorized run\n"
+                "  poch run                         Start an authorized run (live TUI by default)\n"
                 "  poch selftest browser            Check Playwright scope handling\n\n"
                 "Use only assets covered by your written authorization. Scope config is not permission."))
     p.add_argument("-V", "--version", action="version", version=f"poch {__version__}")
@@ -709,9 +709,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-steps", dest="max_steps", type=_positive_int, help="maximum agent steps")
     r.add_argument("--yes", action="store_true",
                    help="skip all sensitive-action prompts; use only when you intend full autonomy")
-    r.add_argument("--tui", action="store_true", help="show the live terminal dashboard (rich extra)")
+    tui = r.add_mutually_exclusive_group()
+    tui.add_argument("--tui", dest="tui", action="store_true",
+                     help="show the live terminal dashboard (default)")
+    tui.add_argument("--no-tui", dest="tui", action="store_false",
+                     help="use plain output instead of the live dashboard")
     r.add_argument("--profile", help="target-specific registration/login profile JSON")
-    r.set_defaults(func=cmd_run)
+    r.set_defaults(func=cmd_run, tui=True)
 
     rc = sub.add_parser("recon", help="crawl an in-scope target without running checks")
     rc.add_argument("start_url", help="where to begin crawling")
@@ -781,7 +785,7 @@ def main(argv=None) -> int:
         print("  poch demo       Try the offline demo; no target or model setup needed")
         print("  poch doctor     Check dependencies and project config")
         print("  poch init       Set up this program's scope and config")
-        print("  poch run --tui  Run after reviewing the scope")
+        print("  poch run        Run after reviewing the scope (live TUI by default)")
         print("\nOn Windows without PATH setup, use .\\poch <command> or python poch.py <command>.\n")
         parser.print_help()
         return 0

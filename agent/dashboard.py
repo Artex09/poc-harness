@@ -6,7 +6,8 @@ Subscribes to orchestrator events and renders the pipeline in real time:
     [ Plan ] -> [ ScopeCheck ] -> [ Act ] -> [ Verdict ]
 
 plus a running table of steps, confirmed findings, and counts. This is the
-README-GIF view. It's optional: without --tui the agent prints plain lines.
+README-GIF view. The `poch run` command uses this by default; pass `--no-tui`
+to print plain lines instead.
 
 Wiring:
     dash = Dashboard(cfg)

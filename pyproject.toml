@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Security",
     "Topic :: Software Development :: Testing",
 ]
-dependencies = ["requests", "pyyaml", "lxml", "httpx"]
+dependencies = ["requests", "pyyaml", "lxml", "httpx", "rich"]
 
 [project.urls]
 Homepage = "https://github.com/Artex09/poc-harness"
@@ -33,6 +33,7 @@ Changelog = "https://github.com/Artex09/poc-harness/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 llm = ["anthropic", "openai"]
+# Kept as a compatibility extra; Rich is also a base dependency for the default `poch run` dashboard.
 tui = ["rich"]
 browser = ["playwright", "playwright-stealth"]
 all = ["anthropic", "openai", "rich", "playwright", "playwright-stealth"]
