@@ -29,7 +29,6 @@ It is a careful tool, not a magic shield — read **[Limits & honest caveats](#l
 │ Report: .../poch_selftest/agent_evidence/report.md                                 │
 ╰───────────────────────────────────────────────────────────────────────────────────╯
 ```
-*Record your own GIF in one command — see [`docs/DEMO.md`](docs/DEMO.md): `python selftest/run_agent_selftest.py --tui`.*
 
 ## Why it's built to minimize ban risk
 Bug hunters are rightly terrified of automated tools torching their reputation.
