@@ -17,6 +17,7 @@ redacted so you never paste a live session token into a report.
 from __future__ import annotations
 
 import datetime as dt
+import email.utils
 import fnmatch
 import json
 import os
@@ -27,6 +28,7 @@ from urllib.parse import urlparse
 
 import requests
 import yaml
+from lxml import html as lxml_html
 
 REDACT_HEADERS = {"cookie", "authorization", "x-api-key", "x-auth-token", "set-cookie"}
 
@@ -87,9 +89,20 @@ class ScopeGuard:
         self.in_scope = [h.lower() for h in (cfg.get("in_scope_hosts") or [])]
         self.out_scope = [h.lower() for h in (cfg.get("out_of_scope_hosts") or [])]
         self.out_paths = list(cfg.get("out_of_scope_paths") or [])   # fnmatch on URL path
+        # Headers applied to EVERY request from every session on this target.
+        # Programs often mandate a researcher-ID header (e.g. HackerOne's
+        # X-HackerOne-Research); missing it can forfeit a bounty.
+        self.request_headers = dict(cfg.get("request_headers") or {})
         rules = cfg.get("rules") or {}
         self.max_rps = float(rules.get("max_requests_per_second", 2))
         self.destructive_allowed = bool(rules.get("destructive_allowed", False))
+        # Retries are bounded and GuardedSession applies them only to safe,
+        # idempotent methods. Each attempt consumes the normal request budget.
+        self.retry_attempts = 2
+        self.retry_backoff_seconds = 0.25
+        self.retry_max_backoff_seconds = 2.0
+        self.retry_max_after_seconds = 3.0
+        self.retry_status_codes = {429, 502, 503, 504}
         # Shared, per-TARGET budget/throttle across every GuardedSession using this guard.
         self.max_requests = int(rules.get("max_requests", 0))        # 0 = unlimited; set from config
         self._rlock = threading.Lock()
@@ -210,17 +223,55 @@ class GuardedSession:
         self.evidence_dir = evidence_dir
         self.label = label
         self.s = requests.Session()
+        # Program-mandated default headers (e.g. X-HackerOne-Research) on every request.
+        self.s.headers.update(getattr(guard, "request_headers", {}) or {})
         self._last = 0.0
         os.makedirs(evidence_dir, exist_ok=True)
 
     def request(self, method: str, url: str, **kw) -> requests.Response:
-        self.guard.check(url, method)          # scope gate FIRST
-        self.guard.gate()                      # shared per-target rate limit + budget
+        method = method.upper()
         kw.setdefault("timeout", 30)
         kw.setdefault("allow_redirects", False)
-        resp = self.s.request(method, url, **kw)
-        self._log(resp)
-        return resp
+        retry_safe = method in {"GET", "HEAD", "OPTIONS"}
+        attempts = max(0, int(getattr(self.guard, "retry_attempts", 0))) if retry_safe else 0
+        retry_statuses = set(getattr(self.guard, "retry_status_codes", {429, 502, 503, 504}))
+
+        for attempt in range(attempts + 1):
+            self.guard.check(url, method)      # scope gate before every attempt
+            self.guard.gate()                  # retries consume the shared budget
+            try:
+                resp = self.s.request(method, url, **kw)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+                if attempt >= attempts:
+                    raise
+                time.sleep(self._retry_delay(attempt))
+                continue
+
+            self._log(resp)
+            if resp.status_code not in retry_statuses or attempt >= attempts:
+                return resp
+            delay = self._retry_delay(attempt, resp)
+            resp.close()
+            time.sleep(delay)
+
+        raise RuntimeError("request retry loop exited unexpectedly")
+
+    def _retry_delay(self, attempt: int, response=None) -> float:
+        base = max(0.0, float(getattr(self.guard, "retry_backoff_seconds", 0.25)))
+        cap = max(0.0, float(getattr(self.guard, "retry_max_backoff_seconds", 2.0)))
+        delay = min(base * (2 ** attempt), cap)
+        if response is not None:
+            retry_after = response.headers.get("Retry-After", "")
+            max_after = max(0.0, float(getattr(self.guard, "retry_max_after_seconds", 3.0)))
+            try:
+                delay = min(max(0.0, float(retry_after)), max_after)
+            except (TypeError, ValueError):
+                try:
+                    when = email.utils.parsedate_to_datetime(retry_after)
+                    delay = min(max(0.0, when.timestamp() - time.time()), max_after)
+                except (AttributeError, TypeError, ValueError, OverflowError):
+                    pass
+        return delay
 
     def get(self, url, **kw):
         return self.request("GET", url, **kw)
@@ -239,6 +290,54 @@ class GuardedSession:
             req_headers=dict(req.headers), req_body=req.body,
             resp_headers=dict(resp.headers), resp_text=resp.text, resp_len=len(resp.content))
         write_evidence(self.evidence_dir, entry)
+
+
+def summarize_response(text: str, content_type: str = "", max_chars: int = 3000) -> dict:
+    """Return a bounded, secret-scrubbed representation suitable for an LLM.
+
+    HTML is reduced to visible text plus a small form/link outline. JSON is
+    compacted. The raw response remains available to local checks and the
+    evidence policy, while agent observations avoid carrying large assets.
+    """
+    raw = text or ""
+    lower_type = (content_type or "").lower()
+    summary = raw
+    if "json" in lower_type or raw.lstrip().startswith(("{", "[")):
+        try:
+            summary = json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            pass
+    elif "html" in lower_type or re.search(r"(?is)<(?:html|body|form|div|main|p|h[1-6])\b", raw[:4096]):
+        try:
+            root = lxml_html.fromstring(raw)
+            for node in root.xpath("//script|//style|//noscript|//svg|//canvas|//template|//iframe"):
+                node.drop_tree()
+            title = " ".join(root.xpath("//title//text()"))[:200]
+            visible = " ".join(" ".join(root.itertext()).split())
+            forms = []
+            for form in root.xpath("//form")[:12]:
+                fields = []
+                for field in form.xpath(".//input|.//select|.//textarea|.//button")[:24]:
+                    name = field.get("name") or field.get("id") or ""
+                    if name:
+                        fields.append({"name": name[:100], "type": field.get("type", field.tag)[:40]})
+                forms.append({"method": (form.get("method") or "GET").upper(),
+                              "action": (form.get("action") or "")[:300], "fields": fields})
+            links = []
+            for link in root.xpath("//a[@href]")[:12]:
+                links.append({"text": " ".join(" ".join(link.itertext()).split())[:120],
+                              "href": link.get("href", "")[:300]})
+            summary = json.dumps({"title": title, "text": visible[:2400],
+                                  "forms": forms, "links": links},
+                                 ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            summary = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", raw)
+            summary = re.sub(r"(?s)<[^>]+>", " ", summary)
+            summary = " ".join(summary.split())
+
+    summary = scrub_secrets(summary)
+    return {"summary": summary[:max_chars], "truncated": len(summary) > max_chars,
+            "original_length": len(raw)}
 
 
 def record_verdict(evidence_dir: str, verdict: dict) -> None:

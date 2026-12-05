@@ -30,6 +30,15 @@ autonomy:
   require_approval_for:           # tools that need an explicit human 'yes'
     - create_identity
     - check_reflected_xss
+    - check_blind_oast
+    - browser_handoff
+    - check_race_condition
+    - check_deserialization
+    - run_attack_chain
+    - http_request
+    - check_csrf
+    - check_jwt
+    - check_sqli
 
 services:
   # Utility services the IDENTITY layer may contact (NOT the target). Temp-email
@@ -48,6 +57,12 @@ evidence:
   log_bodies: true          # false = don't store request/response bodies at all
   max_snippet: 2000         # cap on stored body/response length
   persist_credentials: false  # true = store test-account password/session in the state DB
+
+network:
+  retry_attempts: 2           # only GET/HEAD/OPTIONS are retried
+  retry_backoff_seconds: 0.25
+  retry_max_backoff_seconds: 2.0
+  retry_max_after_seconds: 3.0
 
 # NB: port + path scoping live in scope.yaml, not here. In scope.yaml you can write
 #   in_scope_hosts: ["app.example.com:8443"]     # a host:port pattern enforces the port

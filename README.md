@@ -83,7 +83,7 @@ Real talk, so you can make an informed call before pointing this at a program:
 - **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.
 - **Creates** the test accounts it needs (disposable email via mail.tm, multi-identity).
 - **Reasons** with an LLM — local **Ollama** (free, default), **Claude**, or **OpenAI** — to pick what to test where.
-- **Confirms** bugs non-destructively: IDOR/BOLA, broken access control, reflected XSS, **blind SSRF/XSS (OAST)**.
+- **Checks** authorized targets for IDOR/BOLA, access control, reflected XSS, blind SSRF/XSS, CSRF, JWT verification flaws, and basic error-based SQLi.
 - **Writes** a submission-ready Markdown report with the raw evidence.
 
 ## 30-second start (fully offline — no target, no API key, no model)
@@ -92,10 +92,13 @@ python selftest/run_agent_selftest.py          # scripted brain drives the real 
 python selftest/run_agent_selftest.py --tui    # ...with the live dashboard
 python selftest/run_features_selftest.py       # diffing / semantic-IDOR / OAST / browser handoff
 python selftest/run_advanced_selftest.py       # self-healing / attack-chains / race / deser / stealth
+python selftest/run_benchmarks.py              # local CSRF/JWT/SQLi latency + TP/FP metrics
 ```
-It spins up a deliberately-vulnerable loopback app, then the agent recons it, makes
-two accounts, **confirms IDOR + reflected XSS + a true per-user IDOR + blind SSRF**,
-and writes a Markdown report (its path is printed at the end).
+These scripts use a deliberately-vulnerable loopback app. The benchmark also runs
+secure controls and reports true/false positives, accuracy, and per-check latency;
+its small fixture set is a regression baseline, not a prediction of real-world accuracy.
+The end-to-end demo recons the target, makes two accounts, **confirms IDOR + reflected
+XSS + a true per-user IDOR + blind SSRF**, and writes a Markdown report (its path is printed at the end).
 
 ## Quick start
 ```bash
@@ -156,6 +159,10 @@ bare `poch` isn't on PATH — or `python poch.py <command>`.
 | **Out-of-Band (OAST) listener** (`oast/`) | Catches blind SSRF/XSS via a local callback canary. Honest about reachability: set `public_base` to a tunnel for external targets. |
 | **Live TUI dashboard** (`agent/dashboard.py`) | The `Plan → ScopeCheck → Act → Verdict` loop, live, powered by `rich`. |
 | **Local-first brain** | Runs on your own Ollama for free; swap to Claude/OpenAI with one flag. |
+| **Check plugins** (`checks/`, `docs/PLUGIN_API.md`) | `TOOL_PLUGIN` modules are discovered at startup and added to the tool catalog without changing the orchestrator. |
+| **CSRF, JWT, and SQLi checks** (`checks/csrf.py`, `checks/jwt.py`, `checks/sqli.py`) | Bounded probes use the scope-guarded session. State-changing CSRF and token-forgery checks require approval by default; SQLi uses GET and confirms only recognizable database errors. |
+| **Response and network resilience** (`harness.py`) | Agent observations reduce HTML to bounded visible content; safe HTTP methods use bounded exponential retries that count against the request budget. |
+| **SQLite state integrity** (`agent/state.py`) | WAL, a busy timeout, serialized transactions, and per-tool transaction scopes support consistent state writes. |
 
 ### From scanner to operator (Phase 3)
 | Capability | What it buys you |
@@ -177,32 +184,33 @@ All capability lives in `agent/tools.py`; all judgment in the LLM; all safety in
 `create_identity`, `browser_handoff`, `http_request` (with `heal`), `run_attack_chain`,
 `check_idor`, `check_idor_semantic`, `check_access_control`, `check_reflected_xss`,
 `check_blind_oast`, `check_business_logic`, `check_race_condition`, `check_deserialization`,
+`check_csrf`, `check_jwt`, `check_sqli`,
 `record_note`, `finish`.
 
-## Add a new bug class in ~40 lines  ⭐ (PRs welcome)
-A check is just a function that takes guarded session(s) + a `target`, sends the
-minimal request(s), decides confirmed/not, and records a verdict:
+## Add a check plugin
+
+Add a Python module under `checks/` and export a `TOOL_PLUGIN` mapping. Startup
+discovery registers it automatically; the orchestrator does not need edits.
+The handler receives the shared context, so HTTP calls can stay on the
+scope-checked `GuardedSession`:
 
 ```python
-# checks/open_redirect.py
-from harness import record_verdict
+# checks/example.py
+def run_tool(ctx, url: str) -> dict:
+    identity = ctx.accounts.get("anon") or ctx.accounts.anonymous("anon")
+    response = identity.session.get(url)
+    return {"ok": True, "confirmed": response.status_code == 200, "url": url}
 
-def run(guard, evidence_dir, target, sess):
-    canary = "https://evil.example"
-    r = sess.get(target["url_template"].format(payload=canary), allow_redirects=False)
-    location = r.headers.get("Location", "")
-    confirmed = r.status_code in (301, 302, 307, 308) and location.startswith(canary)
-    record_verdict(evidence_dir, {
-        "check": "open_redirect", "url": r.request.url, "confirmed": confirmed,
-        "severity_hint": "Medium" if confirmed else "n/a",
-        "reason": f"Redirects to attacker-controlled {location!r}" if confirmed
-                  else "No external redirect — safe.",
-    })
-    return confirmed
+TOOL_PLUGIN = {
+    "name": "check_example",
+    "description": "One-line description shown to the agent.",
+    "args": {"url": "in-scope URL"},
+    "handler": run_tool,
+}
 ```
-Then expose it as one `Tool(...)` in `agent/tools.py` and the agent can use it.
-That's the whole plugin story. Good next ones: CSRF, JWT/auth flaws, read-only SQLi,
-SSTI, CORS misconfig.
+
+See [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md) for the full contract and safety
+notes. Plugins are trusted Python code loaded into the agent process.
 
 ## Project layout
 - `harness.py` — ScopeGuard + GuardedSession + evidence capture (the safety spine).

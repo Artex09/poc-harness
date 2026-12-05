@@ -42,7 +42,8 @@ This tool is for testing systems you are **explicitly authorized** to test
   read-only — but it demonstrates impact, it doesn't maximize it.
 - **Rate + request budget** are enforced per target, shared across all identities.
 - **Human-in-the-loop** for sensitive tools (identity creation, payload sends,
-  race/deserialization, low-level `http_request`) unless you opt into `--yes`.
+  CSRF state-change probes, JWT forgery probes, SQLi probes, race/deserialization,
+  low-level `http_request`) unless you opt into `--yes`.
 
 Using it outside your authorization is on you, not the tool.
 
@@ -71,6 +72,8 @@ are redacted by default (`evidence.scrub_secrets`; set `log_bodies: false` to
 drop bodies entirely). Test-account passwords and session cookies are **not**
 written to the state DB unless you set `persist_credentials: true`. Treat the
 evidence directory as sensitive regardless, and wipe it with `poch clean`.
+Audit-event arguments redact request bodies, headers, token-like fields, and
+secret-looking values before they are written to SQLite.
 
 ## Known limitations that affect safety/coverage
 
@@ -86,3 +89,15 @@ evidence directory as sensitive regardless, and wipe it with `poch clean`.
   scope gate aborts every out-of-scope request (subresources, XHR, redirect
   targets). A page that genuinely depends on an out-of-scope host will not load
   those resources until you add that host to `scope.yaml`.
+- **Active checks use caller-controlled inputs.** The CSRF check sends one
+  supplied GET or POST request with its configured token missing or mismatched;
+  use harmless test-account data. The JWT check only probes a protected GET
+  endpoint and caps local weak-secret candidates to a short list. The SQLi check
+  sends two quote probes using GET and confirms only recognizable database
+  errors; response differences without an error are reported as anomalies.
+- **Retry policy is bounded.** Only GET, HEAD, and OPTIONS requests retry, with
+  each attempt charged against the shared request budget. Other methods are not
+  retried automatically, avoiding duplicate state changes.
+- **Plugin code is trusted.** Check modules that export `TOOL_PLUGIN` are
+  imported into the agent process. Add only code you trust; plugin loading is
+  not a Python sandbox. See [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md).

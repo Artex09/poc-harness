@@ -10,13 +10,16 @@ the stable remainder.
 Used by checks/idor_semantic.py to prove "attacker A received the SAME data that
 victim B sees for B's object" WITHOUT needing a hand-picked ownership marker.
 
-No third-party deps — just stdlib. That keeps the plugin story clean.
+HTML parsing uses the project's existing lxml dependency; JSON and text use
+the standard library.
 """
 from __future__ import annotations
 
 import json
 import re
 from difflib import SequenceMatcher
+
+from lxml import html as lxml_html
 
 DYN = "<dyn>"
 
@@ -72,6 +75,34 @@ def normalize_text(s: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def normalize_html(raw: str) -> str:
+    """Keep visible text and a small stable DOM outline, dropping page weight."""
+    try:
+        root = lxml_html.fromstring(raw)
+    except (ValueError, TypeError):
+        return normalize_text(re.sub(r"(?s)<[^>]+>", " ", raw))
+
+    for node in root.xpath("//script|//style|//noscript|//svg|//canvas|//template|//iframe"):
+        node.drop_tree()
+
+    parts = []
+    for node in root.iter():
+        if not isinstance(node.tag, str):
+            continue
+        tag = node.tag.lower()
+        attrs = []
+        for key in ("role", "name", "type", "aria-label"):
+            value = node.get(key)
+            if value:
+                attrs.append(f'{key}="{value[:80]}"')
+        parts.append("<" + tag + (" " + " ".join(attrs) if attrs else "") + ">")
+        if node.text:
+            parts.append(node.text)
+        if node.tail:
+            parts.append(node.tail)
+    return normalize_text(" ".join(parts))
+
+
 def canonical(raw: str, content_type: str = "", strip_keys=None) -> str:
     """Return a normalised, comparison-ready string for a raw response body."""
     looks_json = "json" in (content_type or "").lower() or raw.strip()[:1] in ("{", "[")
@@ -80,6 +111,9 @@ def canonical(raw: str, content_type: str = "", strip_keys=None) -> str:
             return json.dumps(normalize_json(json.loads(raw), strip_keys), sort_keys=True)
         except Exception:
             pass
+    if "html" in (content_type or "").lower() or re.search(
+            r"(?is)<(?:html|body|form|div|main|p|h[1-6])\b", raw[:4096]):
+        return normalize_html(raw)
     return normalize_text(raw)
 
 

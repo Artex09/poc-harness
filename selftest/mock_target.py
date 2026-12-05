@@ -17,6 +17,10 @@ Planted surface:
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import base64
+import hashlib
+import hmac
+import json
 import re
 import threading
 import time
@@ -28,6 +32,7 @@ ORDERS = {
     "1002": '{"id":"1002","owner":"B","email":"victimB@example.com","total":99}',
 }
 TOKEN = "SECRET-TOKEN-abc123"
+JWT_BENCHMARK_SECRET = "benchmark-secret-only-for-loopback-fixture"
 REDEEMED: set[str] = set()                 # intentionally no proper lock -> race window
 
 HOME = """<!doctype html><html><head><title>MockShop</title></head><body>
@@ -50,6 +55,17 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path in ("/jwt/vulnerable", "/jwt/protected"):
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            valid = _valid_benchmark_jwt(token, allow_none=u.path == "/jwt/vulnerable")
+            return self._json('{"ok":true,"user":"benchmark"}' if valid
+                              else '{"error":"unauthorized"}', 200 if valid else 401)
+        if u.path in ("/sql/vulnerable", "/sql/protected"):
+            value = q.get("q", [""])[0]
+            if u.path == "/sql/vulnerable" and any(char in value for char in "'\""):
+                return self._send(500, "SQLite3.OperationalError: SQL syntax error near quote", "text/plain")
+            return self._json(json.dumps({"matches": [value]}))
         if u.path == "/":
             return self._send(200, HOME, "text/html")
         if u.path == "/account":
@@ -101,6 +117,11 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         n = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
+        if u.path in ("/csrf/vulnerable", "/csrf/protected"):
+            token = self.headers.get("X-CSRF-Token", "")
+            if u.path == "/csrf/protected" and token != "valid-selftest-token":
+                return self._json('{"error":"invalid csrf token"}', 403)
+            return self._json('{"changed":true}')
         if u.path in ("/register", "/login"):
             sid = uuid.uuid4().hex
             self.send_response(200)
@@ -142,6 +163,28 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+
+def _b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _valid_benchmark_jwt(token: str, allow_none: bool) -> bool:
+    try:
+        header_part, payload_part, signature_part = token.split(".")
+        decode = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+        header = json.loads(decode(header_part))
+        json.loads(decode(payload_part))
+        if header.get("alg") == "none":
+            return allow_none and not signature_part
+        if header.get("alg") != "HS256":
+            return False
+        signing_input = f"{header_part}.{payload_part}".encode("ascii")
+        expected = _b64url(hmac.new(JWT_BENCHMARK_SECRET.encode(), signing_input,
+                                    hashlib.sha256).digest())
+        return hmac.compare_digest(signature_part, expected)
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return False
 
 
 if __name__ == "__main__":

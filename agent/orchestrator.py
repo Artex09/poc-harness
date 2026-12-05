@@ -67,6 +67,10 @@ class Orchestrator:
                  observer=None):
         self.cfg = config
         self.guard = load_scope(config.scope_path)
+        self.guard.retry_attempts = max(0, int(config.network.retry_attempts))
+        self.guard.retry_backoff_seconds = max(0.0, float(config.network.retry_backoff_seconds))
+        self.guard.retry_max_backoff_seconds = max(0.0, float(config.network.retry_max_backoff_seconds))
+        self.guard.retry_max_after_seconds = max(0.0, float(config.network.retry_max_after_seconds))
         # Apply engine config to the shared guard: per-target budget + evidence policy.
         from harness import EvidencePolicy
         self.guard.max_requests = int(config.limits.max_requests)
@@ -162,7 +166,10 @@ class Orchestrator:
             tool = self.toolbox[name]
             self._emit("act", step=step, action=name, args=args)
             try:
-                result = tool.handler(self.ctx, **args)
+                # Tool state changes commit atomically. SQLite WAL lets readers
+                # continue while this bounded execution transaction is open.
+                with self.state.transaction():
+                    result = tool.handler(self.ctx, **args)
             except TypeError as e:
                 last_obs = {"ok": False, "error": f"bad args for {name}: {e}. Expected: {list(tool.args)}"}
                 self.state.record_event(step, "tool_error", {"tool": name, "error": str(e)})

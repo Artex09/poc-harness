@@ -24,7 +24,7 @@ from harness import scrub_secrets
 
 
 _HIDDEN_ARG_NAMES = {
-    "actions", "authorization", "body", "cookie", "cookies", "data", "fields",
+    "actions", "authorization", "body", "cookie", "cookies", "data", "fields", "request_data",
     "headers", "json_body", "nodes", "params", "password", "payload",
     "register_spec", "request_body", "secret", "token",
 }

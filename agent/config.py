@@ -40,6 +40,7 @@ class AutonomyConfig:
     require_approval_for: list = field(default_factory=lambda: [
         "create_identity", "check_reflected_xss", "check_blind_oast", "browser_handoff",
         "check_race_condition", "check_deserialization", "run_attack_chain", "http_request",
+        "check_csrf", "check_jwt", "check_sqli",
     ])
     auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
 
@@ -50,6 +51,15 @@ class EvidenceConfig:
     log_bodies: bool = True           # False = don't store request/response bodies at all
     max_snippet: int = 2000           # cap on stored body/response length
     persist_credentials: bool = False  # store test-account password/session in the state DB
+
+
+@dataclass
+class NetworkConfig:
+    # Retries are only applied by GuardedSession to GET/HEAD/OPTIONS requests.
+    retry_attempts: int = 2
+    retry_backoff_seconds: float = 0.25
+    retry_max_backoff_seconds: float = 2.0
+    retry_max_after_seconds: float = 3.0
 
 
 @dataclass
@@ -80,6 +90,7 @@ class Config:
     services: ServicesConfig = field(default_factory=ServicesConfig)
     oast: OASTConfig = field(default_factory=OASTConfig)
     evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
+    network: NetworkConfig = field(default_factory=NetworkConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -97,7 +108,8 @@ class Config:
 
         for section, dc in (("llm", cfg.llm), ("limits", cfg.limits),
                             ("autonomy", cfg.autonomy), ("services", cfg.services),
-                            ("oast", cfg.oast), ("evidence", cfg.evidence)):
+                            ("oast", cfg.oast), ("evidence", cfg.evidence),
+                            ("network", cfg.network)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)

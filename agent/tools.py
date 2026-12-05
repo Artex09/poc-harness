@@ -12,15 +12,20 @@ Every tool returns a small JSON-able dict that becomes the next observation.
 """
 from __future__ import annotations
 
+import importlib
+import json
+import pkgutil
 from dataclasses import dataclass
 from typing import Callable
 
+import checks
 from recon.crawler import crawl
 from checks import (idor, access_control, reflected_xss, idor_semantic, blind_oast,
                     business_logic, race_condition, deserialization)
 from agent import healing
 from agent.planner import PlanGraph
 from agent.chain import run_chain, Blackboard
+from harness import ScopeViolation, summarize_response, scrub_secrets, _redact
 
 
 @dataclass
@@ -122,7 +127,6 @@ def _h_browser_handoff(ctx: Context, label: str, start_url: str, actions: list,
                        auth_header_from: str | None = None) -> dict:
     """Log in with a real browser (JS/SPA), then bind the auth to a fast GuardedSession."""
     from recon import browser
-    from harness import ScopeViolation
     if not browser.PLAYWRIGHT_AVAILABLE:
         return {"ok": False, "error": "Playwright not installed. "
                 "Run: pip install playwright && playwright install chromium"}
@@ -174,10 +178,19 @@ def _h_http_request(ctx: Context, url: str, method: str = "GET", headers: dict |
         attempts = [{"status": resp.status_code}]
     try:
         js = resp.json()
+        if len(json.dumps(js, default=str)) > 3000:
+            js = ({"_truncated": True, "_keys": list(js)[:40]}
+                  if isinstance(js, dict) else None)
     except Exception:
         js = None
+    body = summarize_response(resp.text, resp.headers.get("Content-Type", ""))
+    response_headers = _redact(dict(resp.headers))
+    response_headers = {k: (v if v == "<redacted>" else scrub_secrets(str(v)))
+                        for k, v in response_headers.items()}
     return {"ok": True, "status": resp.status_code, "url": url, "json": js,
-            "body": resp.text[:1500], "headers": dict(resp.headers), "attempts": attempts}
+            "body": body["summary"], "body_truncated": body["truncated"],
+            "body_length": body["original_length"],
+            "headers": response_headers, "attempts": attempts}
 
 
 def _h_run_attack_chain(ctx: Context, nodes: list) -> dict:
@@ -295,6 +308,33 @@ def build_toolbox() -> dict[str, Tool]:
         Tool("finish", "Stop: the goal is met or no further safe action remains.",
              {"summary": "what you concluded"}, _h_finish),
     ]
+    # Check modules opt into the plugin API by exporting TOOL_PLUGIN. Discovery
+    # is independent of the orchestrator and does not require editing this list.
+    for module_info in pkgutil.iter_modules(checks.__path__):
+        module = importlib.import_module(f"{checks.__name__}.{module_info.name}")
+        plugin = getattr(module, "TOOL_PLUGIN", None)
+        if plugin is None:
+            continue
+        required = {"name", "description", "args", "handler"}
+        if not isinstance(plugin, dict):
+            raise TypeError(f"invalid TOOL_PLUGIN in checks.{module_info.name}: expected a dict")
+        missing = required - set(plugin)
+        if missing:
+            raise ValueError(f"invalid TOOL_PLUGIN in checks.{module_info.name}: missing {sorted(missing)}")
+        if (not isinstance(plugin["name"], str) or not plugin["name"]
+                or not isinstance(plugin["description"], str)
+                or not isinstance(plugin["args"], dict)
+                or any(not isinstance(key, str) or not isinstance(value, str)
+                       for key, value in plugin["args"].items())
+                or not callable(plugin["handler"])):
+            raise TypeError(
+                f"invalid TOOL_PLUGIN in checks.{module_info.name}: expected non-empty name/description, "
+                "string args mapping, and callable handler")
+        if any(tool.name == plugin["name"] for tool in tools):
+            raise ValueError(f"duplicate tool name {plugin['name']!r} from checks.{module_info.name}")
+        tools.append(Tool(plugin["name"], plugin["description"],
+                          plugin["args"], plugin["handler"]))
+
     return {t.name: t for t in tools}
 
 
