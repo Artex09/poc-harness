@@ -92,7 +92,8 @@ python selftest/run_agent_selftest.py          # scripted brain drives the real 
 python selftest/run_agent_selftest.py --tui    # ...with the live dashboard
 python selftest/run_features_selftest.py       # diffing / semantic-IDOR / OAST / browser handoff
 python selftest/run_advanced_selftest.py       # self-healing / attack-chains / race / deser / stealth
-python selftest/run_benchmarks.py              # local CSRF/JWT/SQLi latency + TP/FP metrics
+python selftest/run_benchmarks.py              # loopback CSRF/JWT/SQLi checks + versioned JSON artifact
+python selftest/compare_benchmarks.py --help   # strict same-suite/same-case comparison
 ```
 These scripts use a deliberately-vulnerable loopback app. The benchmark also runs
 secure controls and reports true/false positives, accuracy, and per-check latency;
@@ -111,6 +112,7 @@ On Windows you can use the bundled launcher — `.\poch selftest agent`, `.\poch
 ```bash
 python -m pip install poc-harness
 python -m pip install "poc-harness[all]"  # cloud LLM providers and browser support
+python -m pip install "poc-harness[mcp]"  # optional MCP client bridge
 ```
 
 The base install includes the `poch` command, the live Rich dashboard, and required HTTP/YAML/HTML packages.
@@ -163,6 +165,10 @@ bare `poch` isn't on PATH — or `python poch.py <command>`.
 | **CSRF, JWT, and SQLi checks** (`checks/csrf.py`, `checks/jwt.py`, `checks/sqli.py`) | Bounded probes use the scope-guarded session. State-changing CSRF and token-forgery checks require approval by default; SQLi uses GET and confirms only recognizable database errors. |
 | **Response and network resilience** (`harness.py`) | Agent observations reduce HTML to bounded visible content; safe HTTP methods use bounded exponential retries that count against the request budget. |
 | **SQLite state integrity** (`agent/state.py`) | WAL, a busy timeout, serialized transactions, and per-tool transaction scopes support consistent state writes. |
+| **Role-based agents** (`agent/multi_agent.py`) | A Planner assigns workstreams, independent Checkers propose actions, and a Verifier reviews positive results. The central Orchestrator still owns approvals and execution. |
+| **Bounded agent context** (`agent/context.py`) | Keeps compact recent observations and confirmed findings, with older actions summarized by tool; surface summaries are length-capped and secret-scrubbed. |
+| **MCP tool bridge** (`agent/mcp_bridge.py`) | Optional MCP stdio/Streamable HTTP clients; explicit tool allowlists, required in-scope target arguments, approval prompts, and bounded scrubbed output. See [`docs/MCP_BRIDGE.md`](docs/MCP_BRIDGE.md). |
+| **Comparable benchmark artifacts** (`selftest/benchmark_io.py`) | Versioned per-case reports, a same-suite comparator, CSV import for external agents, and a manifest path for prepared external suites. See [`docs/BENCHMARK_COMPARISON.md`](docs/BENCHMARK_COMPARISON.md). |
 
 ### From scanner to operator (Phase 3)
 | Capability | What it buys you |
@@ -176,10 +182,13 @@ bare `poch` isn't on PATH — or `python poch.py <command>`.
 
 ## How the agent works
 ```
-plan (LLM picks a tool) → authorize (governance / you) → act (through ScopeGuard)
-   → observe → record (SQLite state + audit log) → repeat until finish/budget
+plan workstreams → checker proposals → select one action → authorize → act through ScopeGuard
+   → verify evidence → update bounded memory + SQLite → repeat until finish/budget
 ```
-All capability lives in `agent/tools.py`; all judgment in the LLM; all safety in
+In multi-agent mode, the Planner assigns bounded workstreams, Checkers propose
+one action each, and the Verifier reviews tool-confirmed results. The Orchestrator
+selects one action and still routes it through governance and `ScopeGuard`.
+All capability lives in `agent/tools.py`; safety remains in
 `agent/governance.py` + `harness.ScopeGuard`. Tools today: `recon_crawl`, `list_surface`,
 `create_identity`, `browser_handoff`, `http_request` (with `heal`), `run_attack_chain`,
 `check_idor`, `check_idor_semantic`, `check_access_control`, `check_reflected_xss`,

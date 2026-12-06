@@ -64,6 +64,22 @@ network:
   retry_max_backoff_seconds: 2.0
   retry_max_after_seconds: 3.0
 
+multi_agent:
+  enabled: true
+  checker_agents: 2           # independent proposals; only one tool runs per step
+  parallel_checkers: false    # run model proposals concurrently when enabled
+  planner_refresh_steps: 4    # rebuild investigation workstreams every N actions
+  context_max_chars: 6000     # shared bounded memory, not raw transcript history
+  recent_observations: 6
+  verify_confirmed_findings: true  # verifier annotates; deterministic checks remain authoritative
+
+mcp:
+  enabled: false                   # opt in only after reviewing the MCP server and its tools
+  connect_timeout_seconds: 15
+  call_timeout_seconds: 120
+  max_output_chars: 5000
+  servers: []                      # see docs/MCP_BRIDGE.md for allowlist configuration
+
 # NB: port + path scoping live in scope.yaml, not here. In scope.yaml you can write
 #   in_scope_hosts: ["app.example.com:8443"]     # a host:port pattern enforces the port
 #   out_of_scope_paths: ["/admin/*", "/billing*"]  # fnmatch paths the agent must never touch

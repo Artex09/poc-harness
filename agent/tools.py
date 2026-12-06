@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib
 import json
 import pkgutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 import checks
@@ -34,6 +34,7 @@ class Tool:
     description: str
     args: dict            # {arg_name: "what it is"} — documentation for the model
     handler: Callable     # (ctx, **args) -> dict
+    required_args: set[str] = field(default_factory=set)
 
 
 class Context:

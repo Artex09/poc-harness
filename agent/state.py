@@ -179,31 +179,66 @@ class State:
             return [dict(r) for r in self.db.execute(
                 "SELECT label,email,status,notes FROM identities ORDER BY ts").fetchall()]
 
-    def surface_summary(self, max_items: int = 40) -> str:
-        """A compact, token-cheap view of the attack surface for the LLM prompt."""
+    def surface_summary(self, max_items: int = 40, max_chars: int = 5000) -> str:
+        """Return a bounded, secret-scrubbed view of recent surface and findings."""
+        max_items = max(1, int(max_items))
+        max_chars = max(100, int(max_chars))
         with self._lock:
-            lines = []
-            pages = self.db.execute(
-                "SELECT url,status FROM pages ORDER BY ts LIMIT ?", (max_items,)).fetchall()
-            lines.append(f"PAGES ({len(pages)} shown):")
-            for p in pages:
-                lines.append(f"  [{p['status']}] {p['url']}")
-            eps = self.db.execute(
-                "SELECT method,url,params,kind FROM endpoints ORDER BY ts LIMIT ?", (max_items,)).fetchall()
-            lines.append(f"ENDPOINTS ({len(eps)} shown):")
-            for e in eps:
-                params = ",".join(json.loads(e["params"])) or "-"
-                lines.append(f"  {e['method']} {e['url']}  params[{params}]  ({e['kind']})")
-            ids = self.identities()
-            lines.append(f"IDENTITIES: {', '.join(i['label']+'('+i['status']+')' for i in ids) or 'none yet'}")
-            fs = self.db.execute(
-                "SELECT check_name,url,confirmed,severity FROM findings ORDER BY ts").fetchall()
-            lines.append(f"FINDINGS: {len(fs)} total, "
-                         f"{sum(f['confirmed'] for f in fs)} confirmed")
-            for f in fs:
-                mark = "CONFIRMED" if f["confirmed"] else "unconfirmed"
-                lines.append(f"  [{mark}] {f['check_name']} {f['severity']} {f['url']}")
-            return "\n".join(lines)
+            total_findings = self.db.execute("SELECT COUNT(*) n FROM findings").fetchone()["n"]
+            confirmed_total = self.db.execute(
+                "SELECT COUNT(*) n FROM findings WHERE confirmed=1").fetchone()["n"]
+            findings = self.db.execute(
+                "SELECT check_name,url,confirmed,severity FROM findings "
+                "ORDER BY confirmed DESC, ts DESC LIMIT ?", (max_items,)).fetchall()
+            identity_rows = list(self.db.execute(
+                "SELECT label,status FROM identities ORDER BY ts DESC LIMIT ?", (max_items,)).fetchall())
+            identity_rows.reverse()
+            total_pages = self.db.execute("SELECT COUNT(*) n FROM pages").fetchone()["n"]
+            pages = list(self.db.execute(
+                "SELECT url,status FROM pages ORDER BY ts DESC LIMIT ?", (max_items,)).fetchall())
+            pages.reverse()
+            total_endpoints = self.db.execute("SELECT COUNT(*) n FROM endpoints").fetchone()["n"]
+            eps = list(self.db.execute(
+                "SELECT method,url,params,kind FROM endpoints ORDER BY ts DESC LIMIT ?",
+                (max_items,)).fetchall())
+            eps.reverse()
+
+            sections = [
+                (f"FINDINGS ({len(findings)}/{total_findings}; {confirmed_total} confirmed):", [
+                    f"  [{'CONFIRMED' if f['confirmed'] else 'unconfirmed'}] "
+                    f"{f['check_name']} {f['severity']} {str(f['url'])[:180]}"
+                    for f in findings
+                ], 0.30),
+                (f"IDENTITIES ({len(identity_rows)} shown):", [
+                    "  " + i["label"] + "(" + i["status"] + ")" for i in identity_rows
+                ], 0.10),
+                (f"PAGES ({len(pages)}/{total_pages}):", [
+                    f"  [{p['status']}] {str(p['url'])[:180]}" for p in pages
+                ], 0.22),
+                (f"ENDPOINTS ({len(eps)}/{total_endpoints}):", [
+                    f"  {e['method']} {str(e['url'])[:180]} "
+                    f"params[{','.join(json.loads(e['params']))[:60]}] ({e['kind']})"
+                    for e in eps
+                ], 0.38),
+            ]
+            lines = [header for header, _, _ in sections]
+            base_size = sum(len(line) + 1 for line in lines)
+            available = max(0, max_chars - base_size)
+            for (_, entries, weight), header in zip(sections, lines):
+                budget = int(available * weight)
+                used = 0
+                for entry in entries:
+                    cost = len(entry) + 1
+                    if used + cost > budget:
+                        break
+                    lines.append(entry)
+                    used += cost
+
+            text = scrub_secrets("\n".join(lines))
+            if len(text) > max_chars:
+                marker = "\n[summary truncated]"
+                text = text[:max(0, max_chars - len(marker))].rstrip() + marker
+            return text
 
     def close(self):
         with self._lock:

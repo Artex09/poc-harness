@@ -28,7 +28,7 @@ _HIDDEN_ARG_NAMES = {
     "headers", "json_body", "nodes", "params", "password", "payload",
     "register_spec", "request_body", "secret", "token",
 }
-_URL_ARG_NAMES = {"url", "url_template", "start_url"}
+_URL_ARG_NAMES = {"url", "url_template", "start_url", "target", "host"}
 
 
 def _safe_url(value):
@@ -45,6 +45,8 @@ def _approval_view(value, key=""):
     if key.lower() in _HIDDEN_ARG_NAMES:
         return "<hidden>"
     if key.lower() in _URL_ARG_NAMES:
+        if isinstance(value, (list, tuple)):
+            return [_safe_url(item) for item in value[:8]]
         return _safe_url(value)
     if isinstance(value, dict):
         return {k: _approval_view(v, str(k)) for k, v in value.items()}
@@ -66,7 +68,7 @@ class PermissionManager:
     def authorize(self, step: int, tool: str, args: dict) -> tuple[bool, str]:
         if self.cfg.auto_approve:
             return self._log(step, tool, args, True, "auto_approve")
-        if tool not in self.cfg.require_approval_for:
+        if tool not in self.cfg.require_approval_for and not tool.startswith("mcp_"):
             return self._log(step, tool, args, True, "not-sensitive")
 
         # Sensitive tool -> ask the operator.

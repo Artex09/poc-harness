@@ -37,6 +37,7 @@ llm = ["anthropic", "openai"]
 tui = ["rich"]
 browser = ["playwright", "playwright-stealth"]
 all = ["anthropic", "openai", "rich", "playwright", "playwright-stealth"]
+mcp = ["mcp>=2,<3"]
 
 [project.scripts]
 poch = "cli.main:main"

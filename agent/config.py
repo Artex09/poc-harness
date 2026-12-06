@@ -63,6 +63,26 @@ class NetworkConfig:
 
 
 @dataclass
+class MultiAgentConfig:
+    enabled: bool = True
+    checker_agents: int = 2
+    parallel_checkers: bool = False
+    planner_refresh_steps: int = 4
+    context_max_chars: int = 6000
+    recent_observations: int = 6
+    verify_confirmed_findings: bool = True
+
+
+@dataclass
+class MCPConfig:
+    enabled: bool = False
+    servers: list[dict] = field(default_factory=list)
+    connect_timeout_seconds: int = 15
+    call_timeout_seconds: int = 120
+    max_output_chars: int = 5000
+
+
+@dataclass
 class OASTConfig:
     bind_host: str = "127.0.0.1"
     port: int = 0                     # 0 = pick a free port
@@ -91,6 +111,8 @@ class Config:
     oast: OASTConfig = field(default_factory=OASTConfig)
     evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    multi_agent: MultiAgentConfig = field(default_factory=MultiAgentConfig)
+    mcp: MCPConfig = field(default_factory=MCPConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -109,7 +131,8 @@ class Config:
         for section, dc in (("llm", cfg.llm), ("limits", cfg.limits),
                             ("autonomy", cfg.autonomy), ("services", cfg.services),
                             ("oast", cfg.oast), ("evidence", cfg.evidence),
-                            ("network", cfg.network)):
+                            ("network", cfg.network), ("multi_agent", cfg.multi_agent),
+                            ("mcp", cfg.mcp)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)

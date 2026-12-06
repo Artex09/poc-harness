@@ -8,6 +8,7 @@ about accuracy on arbitrary production applications.
 from __future__ import annotations
 
 import base64
+import argparse
 import hashlib
 import hmac
 import json
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +27,7 @@ sys.path.insert(0, ROOT)
 
 from agent.config import Config
 from agent.orchestrator import Orchestrator
+from selftest.benchmark_io import make_report
 from selftest import mock_target
 
 
@@ -61,7 +64,17 @@ def _metrics(results: list[dict]) -> dict:
     }
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", help="write a versioned JSON run artifact")
+    parser.add_argument("--hold-seconds", type=int, default=0,
+                        help="keep the loopback target alive after the run for external-agent scans (0-3600)")
+    args = parser.parse_args(argv)
+    if not 0 <= args.hold_seconds <= 3600:
+        parser.error("--hold-seconds must be between 0 and 3600")
+
+    run_started = datetime.now(timezone.utc).isoformat()
+    run_started_monotonic = time.perf_counter()
     ev = tempfile.mkdtemp(prefix="poc-harness-benchmark-")
     server = ThreadingHTTPServer(("127.0.0.1", 0), mock_target.H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -80,9 +93,17 @@ def main() -> int:
         started = time.perf_counter()
         outcome = orch.toolbox[check_name].handler(orch.ctx, **handler_args)
         elapsed = time.perf_counter() - started
-        results.append({"check": check_name, "case": case, "expected": expected,
-                        "confirmed": bool(outcome.get("confirmed")),
-                        "seconds": elapsed})
+        target = handler_args.get("url") or handler_args.get("probe_url")
+        category = check_name.removeprefix("check_")
+        detected = bool(outcome.get("confirmed"))
+        results.append({
+            "case_id": f"{category}/{case}", "category": category,
+            "check": check_name, "case": case, "target": target,
+            "expected": expected, "detected": detected,
+            "confirmed": detected, "seconds": elapsed,
+            "duration_seconds": elapsed,
+            "finding": {"check": category, "target": target} if detected else None,
+        })
 
     try:
         print("Loopback-only check benchmark (vulnerable fixtures + secure controls)")
@@ -115,12 +136,31 @@ def main() -> int:
 
         grouped = {}
         for row in results:
-            grouped.setdefault(row["check"], []).append(row)
-        report = {name: _metrics(rows) for name, rows in grouped.items()}
+            grouped.setdefault(row["category"], []).append(row)
+        run_seconds = time.perf_counter() - run_started_monotonic
+        report = make_report(
+            {"id": "poc-harness-local-checks", "version": "1",
+             "source": "selftest/mock_target.py", "environment": "loopback-only"},
+            {"name": "poc-harness", "mode": "direct-checks", "model": "n/a"},
+            results,
+            {"created_at": run_started, "duration_seconds": round(run_seconds, 6),
+             "target_base_url": base},
+        )
+        # Retain the original concise per-check summary alongside the portable schema.
+        for name, rows in grouped.items():
+            report[name] = _metrics(rows)
         report["overall"] = _metrics(results)
-        report["cases"] = results
-        print(json.dumps(report, indent=2))
-        return 0 if all(r["expected"] == r["confirmed"] for r in results) else 1
+        report_text = json.dumps(report, indent=2, ensure_ascii=False)
+        if args.output:
+            os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+            with open(args.output, "w", encoding="utf-8") as stream:
+                stream.write(report_text + "\n")
+        if args.hold_seconds:
+            print(f"Benchmark target {base} remains available for {args.hold_seconds}s.",
+                  file=sys.stderr)
+            time.sleep(args.hold_seconds)
+        print(report_text)
+        return 0 if all(r["expected"] == r["detected"] for r in results) else 1
     finally:
         if orch._oast:
             orch._oast.stop()

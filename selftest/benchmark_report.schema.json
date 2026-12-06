@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "poc-harness comparative benchmark report",
+  "type": "object",
+  "required": ["schema_version", "benchmark", "agent", "run", "metrics", "cases"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "benchmark": {
+      "type": "object",
+      "required": ["id", "version"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "source": {"type": "string"},
+        "environment": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "agent": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "model": {"type": ["string", "null"]},
+        "mode": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "run": {"type": "object"},
+    "metrics": {"type": "object"},
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["case_id", "category", "expected", "detected", "status"],
+        "properties": {
+          "case_id": {"type": "string", "minLength": 1},
+          "category": {"type": "string"},
+          "expected": {"type": "boolean"},
+          "detected": {"type": "boolean"},
+          "duration_seconds": {"type": ["number", "null"], "minimum": 0},
+          "status": {"enum": ["completed", "error", "timeout", "skipped"]},
+          "target": {"type": ["string", "null"]}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
