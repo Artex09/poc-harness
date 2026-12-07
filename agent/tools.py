@@ -13,8 +13,11 @@ Every tool returns a small JSON-able dict that becomes the next observation.
 from __future__ import annotations
 
 import importlib
+import hashlib
 import json
+import os
 import pkgutil
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -79,6 +82,21 @@ def _record_finding(ctx, name, url, confirmed, severity):
     ctx.state.add_finding(name, url, confirmed, severity=severity)
 
 
+def _outcome_result(ctx, name, url, outcome, severity_if_confirmed, **extra) -> dict:
+    """Normalize a three-state CheckOutcome (or legacy bool) into a tool result.
+
+    Only a CONFIRMED outcome records a finding and carries a severity; DISPROVEN
+    and UNKNOWN flow through as terminal states so the report can tell an actively
+    disproven result apart from one with insufficient evidence.
+    """
+    confirmed = bool(outcome)
+    state = str(getattr(outcome, "state", "CONFIRMED" if confirmed else "UNKNOWN"))
+    _record_finding(ctx, name, url, confirmed, severity_if_confirmed if confirmed else "")
+    return {"ok": True, "confirmed": confirmed,
+            "disproven": state == "DISPROVEN", "terminal_state": state,
+            "url": url, **extra}
+
+
 def _h_check_idor(ctx: Context, url_template: str, victim_object_id: str,
                   ownership_marker: str, attacker_label: str = "A",
                   victim_label: str = "B", use_anon: bool = True) -> dict:
@@ -89,11 +107,10 @@ def _h_check_idor(ctx: Context, url_template: str, victim_object_id: str,
     anon = (ctx.accounts.get("anon") or ctx.accounts.anonymous("anon")).session if use_anon else None
     target = {"url_template": url_template, "victim_object_id": str(victim_object_id),
               "ownership_marker": ownership_marker}
-    confirmed = idor.run(ctx.guard, ctx.evidence_dir, target,
-                         atk.session, vic.session, anon)
+    outcome = idor.run(ctx.guard, ctx.evidence_dir, target,
+                       atk.session, vic.session, anon)
     url = url_template.format(id=victim_object_id)
-    _record_finding(ctx, "idor", url, confirmed, "High" if confirmed else "")
-    return {"ok": True, "confirmed": confirmed, "url": url}
+    return _outcome_result(ctx, "idor", url, outcome, "High")
 
 
 def _h_check_idor_semantic(ctx: Context, url: str, attacker_label: str = "A",
@@ -105,10 +122,9 @@ def _h_check_idor_semantic(ctx: Context, url: str, attacker_label: str = "A",
         return {"ok": False, "error": f"need identities {attacker_label} and {victim_label} created first"}
     anon = (ctx.accounts.get("anon") or ctx.accounts.anonymous("anon")).session if use_anon else None
     target = {"url": url, "strip_keys": strip_keys}
-    confirmed = idor_semantic.run(ctx.guard, ctx.evidence_dir, target,
-                                  atk.session, vic.session, anon)
-    _record_finding(ctx, "idor_semantic", url, confirmed, "High" if confirmed else "")
-    return {"ok": True, "confirmed": confirmed, "url": url}
+    outcome = idor_semantic.run(ctx.guard, ctx.evidence_dir, target,
+                                atk.session, vic.session, anon)
+    return _outcome_result(ctx, "idor_semantic", url, outcome, "High")
 
 
 def _h_check_blind_oast(ctx: Context, url_template: str, session_label: str = "anon",
@@ -146,9 +162,8 @@ def _h_check_access_control(ctx: Context, url: str, sensitive_marker: str,
                             session_label: str = "anon") -> dict:
     ident = ctx.accounts.get(session_label) or ctx.accounts.anonymous(session_label)
     target = {"url": url, "sensitive_marker": sensitive_marker}
-    confirmed = access_control.run(ctx.guard, ctx.evidence_dir, target, ident.session)
-    _record_finding(ctx, "access_control", url, confirmed, "High" if confirmed else "")
-    return {"ok": True, "confirmed": confirmed, "url": url}
+    outcome = access_control.run(ctx.guard, ctx.evidence_dir, target, ident.session)
+    return _outcome_result(ctx, "access_control", url, outcome, "High")
 
 
 def _h_check_reflected_xss(ctx: Context, url_template: str,
@@ -254,7 +269,14 @@ def _h_finish(ctx: Context, summary: str = "") -> dict:
 # --------------------------------------------------------------------------- #
 # Catalog
 # --------------------------------------------------------------------------- #
-def build_toolbox() -> dict[str, Tool]:
+BUILTIN_CHECK_PLUGINS = {
+    "access_control", "blind_oast", "business_logic", "csrf", "deserialization",
+    "idor", "idor_semantic", "jwt", "race_condition", "reflected_xss", "sqli",
+}
+
+
+def build_toolbox(plugin_sha256: dict[str, str] | None = None,
+                  plugin_errors: list[str] | None = None) -> dict[str, Tool]:
     tools = [
         Tool("recon_crawl", "Crawl the target from a start URL to map pages, forms, and parameters.",
              {"start_url": "optional; defaults to configured start", "max_pages": "int cap"}, _h_crawl),
@@ -311,7 +333,27 @@ def build_toolbox() -> dict[str, Tool]:
     ]
     # Check modules opt into the plugin API by exporting TOOL_PLUGIN. Discovery
     # is independent of the orchestrator and does not require editing this list.
+    pinned = plugin_sha256 or {}
     for module_info in pkgutil.iter_modules(checks.__path__):
+        if module_info.name not in BUILTIN_CHECK_PLUGINS:
+            module_path = (os.path.join(list(checks.__path__)[0], module_info.name, "__init__.py")
+                           if module_info.ispkg else
+                           os.path.join(list(checks.__path__)[0], module_info.name + ".py"))
+            try:
+                with open(module_path, "rb") as stream:
+                    actual_pin = hashlib.sha256(stream.read()).hexdigest()
+            except OSError as exc:
+                if plugin_errors is not None:
+                    plugin_errors.append(f"checks.{module_info.name}: could not read plugin file: {exc}")
+                continue
+            expected_pin = str(pinned.get(module_info.name, "")).lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_pin) or actual_pin != expected_pin:
+                status = "unpinned" if not expected_pin else "SHA-256 mismatch"
+                if plugin_errors is not None:
+                    plugin_errors.append(
+                        f"checks.{module_info.name}: {status}; plugin was not imported "
+                        f"(current SHA-256: {actual_pin})")
+                continue
         module = importlib.import_module(f"{checks.__name__}.{module_info.name}")
         plugin = getattr(module, "TOOL_PLUGIN", None)
         if plugin is None:

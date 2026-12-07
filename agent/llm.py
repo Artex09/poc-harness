@@ -24,6 +24,7 @@ import re
 import requests
 
 from .config import LLMConfig
+from harness import redact_cloud_prompt
 
 
 # --------------------------------------------------------------------------- #
@@ -126,6 +127,9 @@ class ClaudeLLM(LLM):
         self.client = anthropic.Anthropic(api_key=key)
 
     def decide(self, system: str, user: str) -> str:
+        if self.cfg.redact_cloud_prompts:
+            system = redact_cloud_prompt(system)
+            user = redact_cloud_prompt(user)
         msg = self.client.messages.create(
             model=self.cfg.model,
             max_tokens=self.cfg.max_tokens,
@@ -151,6 +155,9 @@ class OpenAILLM(LLM):
         self.client = OpenAI(api_key=key, base_url=base) if base else OpenAI(api_key=key)
 
     def decide(self, system: str, user: str) -> str:
+        if self.cfg.redact_cloud_prompts:
+            system = redact_cloud_prompt(system)
+            user = redact_cloud_prompt(user)
         resp = self.client.chat.completions.create(
             model=self.cfg.model,
             temperature=self.cfg.temperature,

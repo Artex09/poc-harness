@@ -22,7 +22,7 @@ from .orchestrator import Orchestrator
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Autonomous black-box pentest agent (poc-harness).")
     ap.add_argument("--config", help="agent.yaml path (optional)")
-    ap.add_argument("--scope", help="scope.yaml path (authorization contract)")
+    ap.add_argument("--scope", help="scope.yaml path (technical boundary; not legal authorization)")
     ap.add_argument("--start-url", help="where recon begins")
     ap.add_argument("--goal", help="natural-language objective for this run")
     ap.add_argument("--provider", help="ollama | claude | openai")

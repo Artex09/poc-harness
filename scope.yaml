@@ -1,31 +1,39 @@
+# This file is a technical scope boundary, not legal authorization.
+# Independently confirm written permission and review the target program policy.
+# ========================================================================== 
+# TECHNICAL SCOPE  —  LOCAL, SELF-OWNED Nextcloud test container.
+# Built-in requests are refused unless host, port, path, and address pass checks.
+# Matching is on host / host:port (fnmatch), NOT on URL paths.
 # ==========================================================================
-# AUTHORIZATION CONTRACT  —  fill this in from the program's policy page.
-# The harness refuses to send a single request until this is correct.
-# One file per program. Never test a host that isn't listed here.
-# ==========================================================================
-program: "Ibotta (Bugcrowd)"
-policy_url: "https://bugcrowd.com/ibotta"
+program: "Local Nextcloud (self-hosted test container)"
+policy_url: ""
 authorization: >
-  Public bug bounty program. Testing limited to the in-scope hosts below,
-  within the program's stated rules of engagement.
+  Authorized local testing against my OWN Nextcloud container, bound to
+  loopback only (localhost:8096 / 127.0.0.1:8096). No third-party systems
+  are in scope. Non-destructive, read-only proofs with accounts I control.
 
-# Only these hosts may be contacted. Wildcards allowed (fnmatch style).
+# Only these hosts may be contacted. Host-only entries match any port.
 in_scope_hosts:
-  - "ibotta.com"
-  - "*.ibotta.com"
+  - "localhost"
+  - "localhost:8096"
+  - "127.0.0.1"
+  - "127.0.0.1:8096"
 
-# Explicit denies win over in-scope. Put program-excluded assets here.
-out_of_scope_hosts:
-  - "blog.ibotta.com"
-  - "careers.ibotta.com"
+out_of_scope_hosts: []
+
+# Path-level exclusions (fnmatch on the URL path). Keep the agent from
+# logging its own session out mid-run.
+out_of_scope_paths:
+  - "*/logout*"
 
 rules:
-  max_requests_per_second: 2      # be a polite guest; avoid looking like an attack
-  destructive_allowed: false      # blocks DELETE/PUT/PATCH unless you flip this on purpose
+  max_requests_per_second: 2      # polite guest; avoid looking like an attack
+  destructive_allowed: false      # blocks DELETE/PUT/PATCH unless deliberately enabled
+  allow_private_addresses: true  # this scope is explicitly for my loopback Nextcloud container
 
 # Accounts YOU own, used to prove cross-account bugs without touching real users.
 test_accounts:
   - id: "A"
-    note: "attacker account — the session that should NOT see B's data"
+    note: "attacker — bob / Bob!2026pass (should NOT see alice's data)"
   - id: "B"
-    note: "victim account — an object owned here is the ground-truth target"
+    note: "victim — alice / Alice!2026pass (owns the ground-truth objects)"

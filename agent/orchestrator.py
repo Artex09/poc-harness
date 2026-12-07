@@ -114,7 +114,8 @@ class Orchestrator:
                                              config.evidence.max_snippet)
         self.state = State(config.state_path, persist_credentials=config.evidence.persist_credentials)
         self.llm = build_llm(config.llm, scripted=scripted)
-        self.toolbox = build_toolbox()
+        self._plugin_init_errors = []
+        self.toolbox = build_toolbox(config.plugins.sha256, self._plugin_init_errors)
         self.mcp_bridge = None
         self._mcp_init_errors: list[str] = []
         if config.mcp.enabled:
@@ -186,6 +187,8 @@ class Orchestrator:
                                  "llm": self.llm.name, "model": self.cfg.llm.model})
         for error in self._mcp_init_errors:
             self.state.record_event(0, "mcp_bridge_init_error", {"error": error})
+        for error in self._plugin_init_errors:
+            self.state.record_event(0, "plugin_blocked", {"error": error})
         if self._council_init_error:
             self.state.record_event(0, "agent_council_init_error",
                                     {"error": self._council_init_error})
@@ -303,6 +306,14 @@ class Orchestrator:
                            counts=self.state.counts())
                 continue
 
+            if name.startswith("check_") and isinstance(result, dict) and "confirmed" in result:
+                # LLM proposals/reviews are advisory; only the deterministic check
+                # may set a terminal finding state. A negative probe is uncertainty,
+                # unless the oracle explicitly supplies a disproving control.
+                result["terminal_state"] = (
+                    "CONFIRMED" if result.get("confirmed") is True else
+                    "DISPROVEN" if result.get("disproven") is True else "UNKNOWN")
+
             verification = None
             if (self.council and self.cfg.multi_agent.verify_confirmed_findings
                     and result.get("confirmed") is True and name.startswith("check_")):
@@ -323,8 +334,10 @@ class Orchestrator:
             self.run_context.add_observation(step, name, result, verification)
             last_obs = result
             if not self.observer:
-                if result.get("confirmed") is not None:
-                    label = "CONFIRMED" if result["confirmed"] else "not confirmed"
+                if result.get("terminal_state"):
+                    label = result["terminal_state"]
+                    if label == "UNKNOWN":
+                        label += " (insufficient evidence)"
                     print(f"    {label}" + (f": {result['url']}" if result.get("url") else ""))
                 elif not result.get("ok", True):
                     print(f"    not run: {result.get('error', 'action could not run')}")

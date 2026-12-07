@@ -6,13 +6,38 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Release workflow builds versioned wheel/sdist artifacts, validates distribution
+  metadata, generates `SHA256SUMS`, and publishes stable or `-rcN` GitHub releases.
+- Deterministic reports separate agent proposals from check-oracle outcomes and
+  report `CONFIRMED`, `DISPROVEN`, or `UNKNOWN`; evidence records are hash-chained.
+- Differential checks (`idor`, `idor_semantic`, `access_control`) now emit a real
+  `DISPROVEN` state when a working baseline plus a negative control actively rules
+  the issue out, and `UNKNOWN` when the baseline is missing or the result is
+  ambiguous — a failed probe is never reported as "secure".
+- `poch mcp-verify` and `poch plugin-verify` display and validate reviewed SHA-256
+  pins before MCP tools or external check modules are exposed.
+
+### Changed
+- Built-in HTTP traffic resolves all DNS answers, rejects non-public targets by
+  default, connects to validated IP literals, ignores ambient proxies, disables
+  automatic redirects, and caps response bodies at 5 MB by default.
+- Browser requests recheck DNS and final navigation URLs; browser downloads are
+  disabled. Cloud LLM prompts locally redact secrets and private IPs by default.
+- `poch init` requires an explicit authorization confirmation; private IP access
+  requires an explicit per-scope opt-in.
+
+### Security
+- Scope documentation states that a technical allowlist does not grant legal
+  authorization. MCP tool definitions are pinned and checked again before calls;
+  external plugin source must match a configured hash before import.
+
 ## [0.4.0] - 2026-12-03
 
-### Packaging
+### Added
 - First public PyPI release: install with `python -m pip install poc-harness`; optional
   integrations are available with `python -m pip install "poc-harness[all]"`.
 
-### Added
 - **CI** (`.github/workflows/ci.yml`): runs every self-test suite on a *minimal*
   install (base deps only, no optional extras) across Linux + Windows and Python
   3.10/3.13; separately builds the wheel/sdist, runs `twine check`, asserts the

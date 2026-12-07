@@ -23,6 +23,7 @@ mcp:
         nmap_scan:
           scope_argument: target
           method_argument: method
+          schema_sha256: "<64 hex characters from a reviewed `poch mcp-verify` result>"
 ```
 
 The names under `allowed_tools` must match tools advertised by the server. Each
@@ -30,7 +31,13 @@ tool must expose a **required** `scope_argument` whose schema is a string or an
 array of strings. This is deliberate: tools without an explicit target cannot
 be imported into the agent catalog. The bridge names tools as
 `mcp_<server>_<tool>` and includes the server's JSON input schema in the tool
-catalog.
+catalog. Every tool also requires a reviewed `schema_sha256` pin over its name,
+description, input/output schema, and annotations. An absent or mismatched pin
+blocks exposure. `poch mcp-verify` checks every configured server; the bridge
+checks the fingerprint again immediately before each call and reports
+`RUG_PULL_DETECTED` if the tool definition changed. This does not detect a
+server implementation change that preserves the same tool metadata; pin and
+review the server package/source separately.
 
 For a Streamable HTTP server, use `transport: streamable_http` and `url: https://…`.
 Optional `headers_env` maps HTTP header names to environment-variable

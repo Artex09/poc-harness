@@ -119,7 +119,8 @@ def main():
     try:
         # --- Scenario A: scope gating (subresources / XHR / redirects) --------- #
         guard = ScopeGuard({"program": "browser-itest", "in_scope_hosts": ["127.0.0.1"],
-                            "rules": {"max_requests_per_second": 1000}})
+                            "rules": {"max_requests_per_second": 1000,
+                                      "allow_private_addresses": True}})
         try:
             result = login(base + "/", guard)
         except Exception as e:             # most likely: Chromium binary not installed
@@ -146,7 +147,8 @@ def main():
         # --- Scenario B: the shared request budget is enforced on browser traffic #
         print("  --- budget enforcement (max_requests=3, page has 6 subresources) ---")
         gb = ScopeGuard({"program": "browser-itest", "in_scope_hosts": ["127.0.0.1"],
-                         "rules": {"max_requests_per_second": 1000, "max_requests": 3}})
+                         "rules": {"max_requests_per_second": 1000, "max_requests": 3,
+                                   "allow_private_addresses": True}})
         rb = login(base + "/budget", gb, wait=1200)
         bblocked = rb.get("blocked_sample", [])
         print(f"  requests_made={gb.requests_made}  blocked={bblocked}")

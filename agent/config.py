@@ -2,7 +2,7 @@
 Engine configuration for the agent.
 
 Kept separate from scope.yaml on purpose:
-  - scope.yaml      = the AUTHORIZATION CONTRACT (what you may touch). Sacred.
+  - scope.yaml      = technical scope boundary (not legal authorization).
   - agent.yaml      = the ENGINE settings (which brain, how fast, how autonomous).
 
 Load order for any field: explicit arg > environment variable > agent.yaml > default.
@@ -25,6 +25,7 @@ class LLMConfig:
     temperature: float = 0.1
     max_tokens: int = 1024
     num_ctx: int = 32768              # Ollama context window override
+    redact_cloud_prompts: bool = True # locally scrub secrets and private IPs before hosted LLM calls
 
 
 @dataclass
@@ -83,6 +84,12 @@ class MCPConfig:
 
 
 @dataclass
+class PluginConfig:
+    # SHA-256 pins keyed by Python module name in checks/ (without .py).
+    sha256: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class OASTConfig:
     bind_host: str = "127.0.0.1"
     port: int = 0                     # 0 = pick a free port
@@ -113,6 +120,7 @@ class Config:
     network: NetworkConfig = field(default_factory=NetworkConfig)
     multi_agent: MultiAgentConfig = field(default_factory=MultiAgentConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
+    plugins: PluginConfig = field(default_factory=PluginConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -132,7 +140,7 @@ class Config:
                             ("autonomy", cfg.autonomy), ("services", cfg.services),
                             ("oast", cfg.oast), ("evidence", cfg.evidence),
                             ("network", cfg.network), ("multi_agent", cfg.multi_agent),
-                            ("mcp", cfg.mcp)):
+                            ("mcp", cfg.mcp), ("plugins", cfg.plugins)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)

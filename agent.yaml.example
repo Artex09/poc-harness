@@ -1,13 +1,13 @@
 # ==========================================================================
 # ENGINE CONFIG for the autonomous agent.  Copy to agent.yaml and edit.
-# This file tunes the BRAIN and the LIMITS. It can NEVER widen scope —
-# authorization lives only in scope.yaml.
+# This file tunes the BRAIN and the LIMITS. It cannot widen technical scope.
+# scope.yaml is not legal authorization; confirm permission independently.
 #   python -m agent.cli --config agent.yaml
 # ==========================================================================
 
 goal: "Map the attack surface and safely test for access-control (IDOR/BOLA) issues."
 start_url: "https://YOUR-AUTHORIZED-TARGET/"   # recon begins here
-scope_path: "scope.yaml"                       # the authorization contract (sacred)
+scope_path: "scope.yaml"                       # technical target boundary only
 evidence_dir: "evidence"
 state_path: "evidence/state.db"
 
@@ -19,6 +19,7 @@ llm:
   temperature: 0.1
   max_tokens: 1024
   num_ctx: 32768                  # Ollama context window
+  redact_cloud_prompts: true      # locally scrub credentials/private IPs for Claude/OpenAI
 
 limits:
   max_steps: 40                   # hard cap on agent iterations
@@ -79,6 +80,9 @@ mcp:
   call_timeout_seconds: 120
   max_output_chars: 5000
   servers: []                      # see docs/MCP_BRIDGE.md for allowlist configuration
+
+plugins:
+  sha256: {}                        # reviewed external checks/ module hashes; see docs/PLUGIN_API.md
 
 # NB: port + path scoping live in scope.yaml, not here. In scope.yaml you can write
 #   in_scope_hosts: ["app.example.com:8443"]     # a host:port pattern enforces the port

@@ -35,9 +35,11 @@ Bug hunters are rightly terrified of automated tools torching their reputation.
 No tool can *guarantee* you won't be banned — but every design decision here is
 aimed at reducing that risk:
 
-1. **One `scope.yaml` per program.** Every HTTP request the agent makes is checked
-   against it *before it leaves your machine*. Off-scope **host** → hard block. Scope
-   is matched by host (not port/path) — see caveats.
+1. **One `scope.yaml` per program.** Built-in requests are checked against host,
+   port, path, and resolved IPs; the socket connects to the validated IP. Ambient
+   proxy settings and automatic redirects are disabled for target traffic. Private
+   IPs require an explicit opt-in for self-owned targets. Browser and MCP traffic
+   have documented limits because their own network stacks are outside that socket.
 2. **Non-destructive by default.** `DELETE/PUT/PATCH` are blocked unless you opt in.
    `GET`/`POST` are allowed (login, and the business-logic/race checks use POST), so
    it's not *purely* read-only — impact is *demonstrated*, not *maximized*. No mass
@@ -47,7 +49,8 @@ aimed at reducing that risk:
 4. **Automatic token redaction.** Your `Cookie`/`Authorization` never land in a report.
 5. **Human-in-the-loop.** Sensitive actions (account creation, payload sends) ask first,
    unless you opt into full-auto.
-6. **Evidence-based.** Nothing is a "finding" until a check *confirms* it. No hallucinated CVEs.
+6. **Evidence-based.** LLM actions are proposals. Only deterministic check results
+   can produce a confirmed finding; insufficient evidence is reported as UNKNOWN.
 
 ## Limits & honest caveats
 Real talk, so you can make an informed call before pointing this at a program:
@@ -123,6 +126,7 @@ For development from a clone, use `python -m pip install -e .` (or `python -m pi
 ## Run it for real (authorized targets only)
 ```bash
 poch init                 # interactive: asks program name, hosts, start URL, brain
+poch init --defaults --confirm-authorization  # non-interactive setup after reading policy and obtaining permission
 poch scope                # inspect the allowed hosts, paths, and request limits
 poch doctor               # check provider, dependencies, and project config
 poch run                  # live dashboard; auto-uses ./agent.yaml + ./profile.json from init
@@ -130,7 +134,10 @@ poch run                  # live dashboard; auto-uses ./agent.yaml + ./profile.j
 #   --yes                                   full-auto (skip approvals)
 #   --provider claude --model claude-opus-5   stronger brain (set ANTHROPIC_API_KEY)
 ```
-Review `scope.yaml` against the program policy before running. Scope config is a technical boundary, not authorization.
+Review `scope.yaml` against the current program policy before running. The file is a
+technical boundary, not legal authorization; it cannot verify that your permission is
+current or covers the planned tests. `poch init` asks you to confirm this before it
+writes a config.
 Or try a legal practice target right now — see [`templates/`](templates/) (OWASP Juice Shop, DVWA).
 
 ## CLI (`poch`)
@@ -145,13 +152,16 @@ poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
 poch clean      delete an evidence directory (captured traffic, state, report)
 poch selftest   run offline checks (agent | features | advanced | security) or browser integration
+poch mcp-verify verify all configured MCP tool schema pins
+poch plugin-verify show hashes for external check modules
 poch version    show version + environment
 ```
 `poch <command> -h` for options. On Windows use `.\poch <command>` (bundled launcher) if the
 bare `poch` isn't on PATH — or `python poch.py <command>`.
 
-> The agent **cannot test anything `scope.yaml` doesn't authorize.** Autonomy changes
-> what it *decides*, never what it's *allowed to touch*.
+> The built-in request path **blocks targets outside the configured technical boundary**.
+> `scope.yaml` does not grant legal permission, and browser/MCP/plugin code has additional
+> boundaries described in [`SECURITY.md`](SECURITY.md).
 
 ## Headline features
 | Feature | What it buys you |
@@ -161,7 +171,7 @@ bare `poch` isn't on PATH — or `python poch.py <command>`.
 | **Out-of-Band (OAST) listener** (`oast/`) | Catches blind SSRF/XSS via a local callback canary. Honest about reachability: set `public_base` to a tunnel for external targets. |
 | **Live TUI dashboard** (`agent/dashboard.py`) | The `Plan → ScopeCheck → Act → Verdict` loop, live, powered by `rich`. |
 | **Local-first brain** | Runs on your own Ollama for free; swap to Claude/OpenAI with one flag. |
-| **Check plugins** (`checks/`, `docs/PLUGIN_API.md`) | `TOOL_PLUGIN` modules are discovered at startup and added to the tool catalog without changing the orchestrator. |
+| **Check plugins** (`checks/`, `docs/PLUGIN_API.md`) | External modules require reviewed SHA-256 pins before import (`poch plugin-verify`); pins do not sandbox Python code. |
 | **CSRF, JWT, and SQLi checks** (`checks/csrf.py`, `checks/jwt.py`, `checks/sqli.py`) | Bounded probes use the scope-guarded session. State-changing CSRF and token-forgery checks require approval by default; SQLi uses GET and confirms only recognizable database errors. |
 | **Response and network resilience** (`harness.py`) | Agent observations reduce HTML to bounded visible content; safe HTTP methods use bounded exponential retries that count against the request budget. |
 | **SQLite state integrity** (`agent/state.py`) | WAL, a busy timeout, serialized transactions, and per-tool transaction scopes support consistent state writes. |

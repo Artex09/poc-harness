@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Validate tag and inject package version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          tag = os.environ["RELEASE_TAG"]
+          match = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc([1-9][0-9]*))?", tag)
+          if not match:
+              raise SystemExit(f"unsupported release tag: {tag}")
+          version = ".".join(match.group(i) for i in (1, 2, 3))
+          if match.group(4):
+              version += "rc" + match.group(4)
+          path = Path("pyproject.toml")
+          text = path.read_text(encoding="utf-8")
+          updated, count = re.subn(r'(?m)^version\s*=\s*"[^"]+"$', f'version = "{version}"', text, count=1)
+          if count != 1:
+              raise SystemExit("could not find exactly one static project version")
+          path.write_text(updated, encoding="utf-8")
+          print(f"Building {tag} as package version {version}")
+          PY
+      - name: Build and validate distributions
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build --outdir dist
+          python -m twine check dist/*
+      - name: Create SHA-256 checksums
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          dist = Path("dist")
+          artifacts = sorted(p for p in dist.iterdir() if p.is_file())
+          lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in artifacts]
+          (dist / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="ascii")
+          PY
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-rc[0-9]* ]]; then
+            gh release create "$RELEASE_TAG" dist/* --prerelease --generate-notes
+          else
+            gh release create "$RELEASE_TAG" dist/* --generate-notes
+          fi

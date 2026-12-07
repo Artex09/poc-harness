@@ -239,6 +239,7 @@ def cmd_scope(args) -> int:
     max_requests = getattr(guard, "max_requests", 0)
     print(f"Request budget:      {max_requests if max_requests else 'unlimited'}")
     print(f"Destructive verbs:   {'allowed by config' if guard.destructive_allowed else 'blocked by default'}")
+    print(f"Private IP targets:  {'explicitly allowed' if guard.allow_private_addresses else 'blocked'}")
     samples = [(args.test or "", "GET")] if args.test else [
         ("https://" + guard.in_scope[0].replace("*.", "app.") + "/x", "GET"),
         ("https://example.com/", "GET"),
@@ -247,8 +248,12 @@ def cmd_scope(args) -> int:
     blocked = False
     for url, method in samples:
         try:
-            guard.check(url, method)
-            _message("ALLOW", f"{method} {url}", style="green")
+            if args.test:
+                addresses = guard.resolve_url(url, method)
+                _message("ALLOW", f"{method} {url} -> {', '.join(addresses)}", style="green")
+            else:
+                guard.check(url, method)
+                _message("ALLOW", f"{method} {url}", style="green")
         except ScopeViolation as e:
             blocked = True
             _message("BLOCK", f"{method} {url} - {e}", style="yellow")
@@ -277,6 +282,58 @@ def cmd_state(args) -> int:
         print(f"  {r['label']:8} {r['status']:14} {r['email']}")
     db.close()
     return 0
+
+
+def cmd_mcp_verify(args) -> int:
+    """Compare every configured MCP tool schema with its reviewed SHA-256 pin."""
+    from agent.config import Config
+    from agent.mcp_bridge import MCPToolBridge
+
+    cfg = Config.load(args.config)
+    if not cfg.mcp.enabled:
+        _message("MCP disabled", "Set mcp.enabled: true in the selected config first.", style="yellow")
+        return 2
+    bridge = MCPToolBridge(
+        cfg.mcp.servers,
+        connect_timeout=cfg.mcp.connect_timeout_seconds,
+        call_timeout=cfg.mcp.call_timeout_seconds,
+        max_output_chars=cfg.mcp.max_output_chars,
+    )
+    try:
+        result = {"tools": bridge.fingerprints, "errors": bridge.startup_errors}
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result["tools"] and all(
+            tool["status"] == "MATCH" for tool in result["tools"]
+        ) and not result["errors"] else 1
+    finally:
+        bridge.close()
+
+
+def cmd_plugin_verify(args) -> int:
+    """Show and validate hashes for non-built-in check modules, without importing them."""
+    import hashlib
+    import pkgutil
+    from pathlib import Path
+    import checks
+    from agent.config import Config
+    from agent.tools import BUILTIN_CHECK_PLUGINS
+
+    cfg = Config.load(args.config)
+    entries = []
+    root = Path(next(iter(checks.__path__)))
+    for module in pkgutil.iter_modules(checks.__path__):
+        if module.name in BUILTIN_CHECK_PLUGINS:
+            continue
+        source = (root / module.name / "__init__.py") if module.ispkg else (root / (module.name + ".py"))
+        if not source.is_file():
+            continue
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        pin = str(cfg.plugins.sha256.get(module.name, "")).lower()
+        status = "MATCH" if pin == digest else "MISMATCH" if pin else "UNPINNED"
+        entries.append({"module": module.name, "sha256": digest,
+                        "pinned_sha256": pin or None, "status": status})
+    print(json.dumps({"plugins": entries}, indent=2, ensure_ascii=False))
+    return 0 if all(item["status"] == "MATCH" for item in entries) else 1
 
 
 def cmd_oast(args) -> int:
@@ -359,8 +416,12 @@ def _interactive_setup():
             _message("Try again", error, style="yellow")
             continue
         from harness import ScopeGuard, ScopeViolation
+        print("\n  Private-network targets are blocked unless you explicitly allow them.")
+        private_answer = input("  Are these self-owned/local private targets? Allow private IPs? [y/N]: ").strip().lower()
+        allow_private = private_answer in ("y", "yes")
         try:
-            ScopeGuard({"program": program, "in_scope_hosts": hosts}).check(start_url, "GET")
+            ScopeGuard({"program": program, "in_scope_hosts": hosts,
+                        "rules": {"allow_private_addresses": allow_private}}).check(start_url, "GET")
         except ScopeViolation:
             _message("Start URL not covered", "Add its authorized host to the list, then try again.", style="yellow")
             continue
@@ -383,7 +444,7 @@ def _interactive_setup():
         _message("Try again", "Choose 1, 2, or 3.", style="yellow")
 
     targets = {
-        "scope.yaml": _fill_scope(program, hosts),
+        "scope.yaml": _fill_scope(program, hosts, allow_private),
         "agent.yaml": _fill_agent(start_url, provider, model),
         "profile.json": _fill_profile(start_url),
     }
@@ -392,7 +453,10 @@ def _interactive_setup():
     print(f"  Start:   {start_url}")
     print(f"  Hosts:   {', '.join(hosts)}")
     print(f"  Brain:   {provider} / {model}")
-    answer = input("\nDo you have authorization to test these hosts? Write config files? [y/N]: ").strip().lower()
+    answer = input(
+        "\nConfirm: I have read the program's disclosure policy and obtained authorization "
+        "to test these hosts. Write config files? [y/N]: "
+    ).strip().lower()
     if answer not in ("y", "yes"):
         _message("Cancelled", "No config files were written.", style="yellow")
         return None
@@ -406,6 +470,14 @@ def cmd_init(args) -> int:
         if targets is None:
             return 1
     else:
+        if not getattr(args, "confirm_authorization", False):
+            _message(
+                "Authorization required",
+                "Non-interactive init requires --confirm-authorization after you have read "
+                "the program policy and obtained permission to test the listed hosts.",
+                style="red", stderr=True,
+            )
+            return 2
         targets = {
             "scope.yaml": _SCOPE_TEMPLATE,
             "agent.yaml": _read_example("agent.yaml.example", _AGENT_TEMPLATE),
@@ -713,6 +785,14 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--test", help="URL to check locally against scope rules")
     sc.set_defaults(func=cmd_scope)
 
+    mv = sub.add_parser("mcp-verify", help="verify all configured MCP tool schema SHA-256 pins")
+    mv.add_argument("--config", default="agent.yaml", help="agent config (default: agent.yaml)")
+    mv.set_defaults(func=cmd_mcp_verify)
+
+    pv = sub.add_parser("plugin-verify", help="show and validate hashes for external check plugins")
+    pv.add_argument("--config", default="agent.yaml", help="agent config (default: agent.yaml)")
+    pv.set_defaults(func=cmd_plugin_verify)
+
     st = sub.add_parser("state", help="summarize saved run state and findings")
     st.add_argument("db", nargs="?", default=os.path.join("evidence", "state.db"),
                     help="SQLite file (default: evidence/state.db)")
@@ -728,6 +808,8 @@ def build_parser() -> argparse.ArgumentParser:
     ini = sub.add_parser("init", help="walk through setup and create project config files")
     ini.add_argument("--force", action="store_true", help="replace any existing config files")
     ini.add_argument("--defaults", action="store_true", help="non-interactively write starter templates")
+    ini.add_argument("--confirm-authorization", action="store_true",
+                     help="confirm you read the program policy and obtained authorization (required without prompts)")
     ini.set_defaults(func=cmd_init)
 
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
@@ -788,15 +870,18 @@ def _read_example(name, fallback):
     return fallback
 
 
-def _fill_scope(program, hosts):
+def _fill_scope(program, hosts, allow_private=False):
     host_yaml = "\n".join(f"  - {json.dumps(h, ensure_ascii=False)}" for h in hosts)
     program_yaml = json.dumps(program, ensure_ascii=False)
-    return (f'# AUTHORIZATION CONTRACT - generated by `poch init`. Verify before running.\n'
+    return (f'# Technical scope boundary only; it does not grant legal authorization.\n'
+            f'# Read the target program policy and independently obtain permission before testing.\n'
+            f'# Generated by `poch init`; verify every entry before running.\n'
             f'program: {program_yaml}\npolicy_url: ""\n'
             f'authorization: >\n  Testing limited to the in-scope hosts below, '
             f"within the program's rules.\n\n"
             f"in_scope_hosts:\n{host_yaml}\n\nout_of_scope_hosts: []\n\n"
-            f"rules:\n  max_requests_per_second: 2\n  destructive_allowed: false\n\n"
+            f"rules:\n  max_requests_per_second: 2\n  destructive_allowed: false\n"
+            f"  allow_private_addresses: {str(bool(allow_private)).lower()}\n\n"
             f'test_accounts:\n  - id: "A"\n    note: "attacker account you own"\n'
             f'  - id: "B"\n    note: "victim account you own"\n')
 
@@ -820,8 +905,9 @@ def _fill_profile(start_url):
     }, indent=2) + "\n"
 
 
-_SCOPE_TEMPLATE = """# AUTHORIZATION CONTRACT — fill this from the program's policy page.
-# The harness refuses to send a request until this is correct. One file per program.
+_SCOPE_TEMPLATE = """# Technical scope boundary only; it does not grant legal authorization.
+# Read the target program policy and independently obtain permission before testing.
+# Fill this from the program's policy page and verify every entry before running.
 program: "CHANGE ME (program name)"
 policy_url: ""
 authorization: >
@@ -836,6 +922,7 @@ out_of_scope_hosts: []
 rules:
   max_requests_per_second: 2
   destructive_allowed: false
+  allow_private_addresses: false  # only enable for self-owned/private test targets
 
 test_accounts:
   - id: "A"

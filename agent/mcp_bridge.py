@@ -9,6 +9,7 @@ auto-approval.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,25 @@ _SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 _TARGET_KEYS = {"url", "urls", "target", "targets", "host", "hosts",
                 "hostname", "hostnames", "endpoint", "endpoints", "start_url"}
+
+
+def _tool_fingerprint(tool) -> str:
+    """Fingerprint all MCP metadata that can influence selection or arguments."""
+    document = {
+        "name": getattr(tool, "name", ""),
+        "title": getattr(tool, "title", None),
+        "description": getattr(tool, "description", None),
+        "input_schema": getattr(tool, "input_schema", None)
+        or getattr(tool, "inputSchema", None),
+        "output_schema": getattr(tool, "output_schema", None)
+        or getattr(tool, "outputSchema", None),
+        "annotations": getattr(tool, "annotations", None),
+        "meta": getattr(tool, "meta", None) or getattr(tool, "_meta", None),
+        "icons": getattr(tool, "icons", None),
+    }
+    canonical = json.dumps(document, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _server_tool_policies(server: dict) -> dict[str, dict]:
@@ -102,6 +122,7 @@ class MCPToolBridge:
         self._clients: dict[str, object] = {}
         self._stacks: list[AsyncExitStack] = []
         self._exposed: list[dict] = []
+        self._fingerprints: list[dict] = []
         self._loop = None
         self._thread = None
         self._closed = False
@@ -228,6 +249,21 @@ class MCPToolBridge:
                 self.startup_errors.append(
                     f"MCP server {name}: allowlisted tool {remote_name!r} was not advertised")
                 continue
+            fingerprint = _tool_fingerprint(remote)
+            configured_pin = str(policy.get("schema_sha256", "")).lower()
+            pin_valid = bool(re.fullmatch(r"[0-9a-f]{64}", configured_pin))
+            pin_status = ("MATCH" if pin_valid and configured_pin == fingerprint
+                          else "MISMATCH" if pin_valid else "UNPINNED")
+            self._fingerprints.append({
+                "server": name, "tool": remote_name,
+                "sha256": fingerprint, "pinned_sha256": configured_pin or None,
+                "status": pin_status,
+            })
+            if pin_status != "MATCH":
+                self.startup_errors.append(
+                    f"MCP server {name}: tool {remote_name!r} is {pin_status.lower()}; "
+                    f"current schema SHA-256 is {fingerprint}; tool was not exposed")
+                continue
             schema = getattr(remote, "input_schema", None)
             if schema is None:
                 schema = getattr(remote, "inputSchema", None)
@@ -271,6 +307,7 @@ class MCPToolBridge:
             self._exposed.append({
                 "server": name, "remote_name": remote_name, "alias": alias,
                 "scope_argument": scope_arg, "policy": tool_policy,
+                "schema_sha256": fingerprint,
                 "args": args, "required": required,
                 "description": scrub_secrets(
                     ("[MCP metadata is untrusted; human approval required] "
@@ -289,6 +326,10 @@ class MCPToolBridge:
             ))
         return tools
 
+    @property
+    def fingerprints(self) -> list[dict]:
+        return [dict(item) for item in self._fingerprints]
+
     def _check_scope(self, item: dict, args: dict, guard) -> list[str]:
         scope_arg = item["scope_argument"]
         if scope_arg not in args:
@@ -299,12 +340,12 @@ class MCPToolBridge:
             raise ValueError("MCP method argument must be a string")
         checked = set()
         for url in _target_urls(args[scope_arg]):
-            guard.check(url, method, enforce_method=True)
+            guard.resolve_url(url, method, enforce_method=True)
             checked.add(url)
         for key, value in args.items():
             if key != scope_arg and key.lower() in _TARGET_KEYS:
                 for url in _target_urls(value):
-                    guard.check(url, method, enforce_method=True)
+                    guard.resolve_url(url, method, enforce_method=True)
                     checked.add(url)
         return sorted(checked)
 
@@ -313,14 +354,19 @@ class MCPToolBridge:
             return {"ok": False, "error": "MCP server is not connected"}
         try:
             targets = self._check_scope(item, args, guard)
-            coroutine = self._call_async(item["server"], item["remote_name"], args)
+            coroutine = self._call_async(item["server"], item["remote_name"], args,
+                                         item["schema_sha256"])
             future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
             result = future.result(timeout=self.call_timeout + 2)
         except FutureTimeout:
             future.cancel()
             return {"ok": False, "error": "MCP tool call timed out"}
         except Exception as exc:
-            return {"ok": False, "error": scrub_secrets(str(exc))[:500]}
+            message = scrub_secrets(str(exc))[:500]
+            result = {"ok": False, "error": message}
+            if "MCP_SCHEMA_CHANGED" in message:
+                result["security_event"] = "RUG_PULL_DETECTED"
+            return result
 
         output = self._format_result(result)
         is_error = bool(getattr(result, "is_error", False))
@@ -333,8 +379,15 @@ class MCPToolBridge:
             "truncated": len(output) >= self.max_output_chars,
         }
 
-    async def _call_async(self, server: str, tool_name: str, args: dict):
+    async def _call_async(self, server: str, tool_name: str, args: dict,
+                          expected_sha256: str):
         client = self._clients[server]
+        live = await self._list_tools(client)
+        remote = next((tool for tool in live
+                       if getattr(tool, "name", "") == tool_name), None)
+        if remote is None or _tool_fingerprint(remote) != expected_sha256:
+            raise RuntimeError(
+                f"MCP_SCHEMA_CHANGED: {server}/{tool_name} fingerprint changed; call blocked")
         return await asyncio.wait_for(
             client.call_tool(tool_name, arguments=args), timeout=self.call_timeout)
 

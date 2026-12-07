@@ -16,7 +16,7 @@ positives. Still read-only, still uses accounts you own.
 
 target = {"url": "https://api.site/v1/orders/1002", "strip_keys": ["id"]}
 """
-from harness import record_verdict
+from harness import CheckOutcome, finalize_verdict
 from agent import diffing
 
 
@@ -25,13 +25,16 @@ def run(guard, evidence_dir, target, sess_attacker, sess_victim, sess_anon=None,
     url = target["url"]
     strip_keys = target.get("strip_keys")
 
+    # Origin baseline: victim must be able to see its own object, or there is
+    # no differential to reason about -> UNKNOWN (the check could not run).
     r_victim = sess_victim.get(url)
     if r_victim.status_code != 200:
-        record_verdict(evidence_dir, {
-            "check": "idor_semantic", "url": url, "confirmed": False,
+        return finalize_verdict(evidence_dir, {
+            "check": "idor_semantic", "url": url,
+            "attacker_status": None,
             "reason": f"Ground truth failed: victim got {r_victim.status_code}. "
-                      f"Point at an object the victim account actually owns."})
-        return False
+                      f"Point at an object the victim account actually owns."},
+            CheckOutcome.UNKNOWN)
 
     r_attacker = sess_attacker.get(url)
     ctype = r_victim.headers.get("Content-Type", "")
@@ -48,26 +51,35 @@ def run(guard, evidence_dir, target, sess_attacker, sess_victim, sess_anon=None,
     public = bool(anon_match)                       # anyone, even logged-out, sees it
     idor = attacker_matches and not public          # wrong *user* sees it, auth present
 
+    # Three-state oracle. A clean attacker denial (auth boundary / not-found, or a
+    # normal 200 whose body diverges from the victim's) disproves cross-account
+    # access. Ambiguous responses (5xx, 429, 3xx) stay UNKNOWN.
+    attacker_denied = (r_attacker.status_code in (401, 403, 404)
+                       or (r_attacker.status_code == 200 and not av["equal"]))
     if idor:
+        state = CheckOutcome.CONFIRMED
         reason = (f"Attacker A's response is {av['similarity']*100:.1f}% identical to "
                   f"victim B's (dynamic fields neutralised) — A read B's private object.")
         severity = "High"
-        kind = "idor_semantic"
     elif attacker_matches and public:
+        state = CheckOutcome.CONFIRMED
         reason = (f"Object is exposed to UNAUTHENTICATED requests too "
                   f"({av['similarity']*100:.1f}% match) — public data exposure, not per-user IDOR.")
         severity = "Medium/High"
-        kind = "idor_semantic"
-    else:
+    elif attacker_denied:
+        state = CheckOutcome.DISPROVEN
         reason = (f"Attacker response diverged from victim's "
-                  f"(similarity {av['similarity']*100:.1f}%, status {r_attacker.status_code}) — "
-                  f"access control held.")
+                  f"(similarity {av['similarity']*100:.1f}%, status {r_attacker.status_code}) "
+                  f"and the object is not anonymously exposed — access control held.")
         severity = "n/a"
-        kind = "idor_semantic"
+    else:
+        state = CheckOutcome.UNKNOWN
+        reason = (f"Attacker returned status {r_attacker.status_code} "
+                  f"(similarity {av['similarity']*100:.1f}%) — inconclusive, not a clean disproof.")
+        severity = "n/a"
 
-    record_verdict(evidence_dir, {
-        "check": kind, "url": url,
-        "confirmed": bool(idor or (attacker_matches and public)),
+    return finalize_verdict(evidence_dir, {
+        "check": "idor_semantic", "url": url,
         "idor_cross_account": bool(idor),
         "public_exposure": bool(attacker_matches and public),
         "similarity_attacker_vs_victim": av["similarity"],
@@ -75,5 +87,4 @@ def run(guard, evidence_dir, target, sess_attacker, sess_victim, sess_anon=None,
         "anon_also_matches": anon_match,
         "severity_hint": severity,
         "reason": reason,
-    })
-    return bool(idor or (attacker_matches and public))
+    }, state)

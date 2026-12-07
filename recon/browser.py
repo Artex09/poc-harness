@@ -131,13 +131,21 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
     goto_wait = "networkidle" if wait_networkidle else "load"
     def _nav(page, url):
         if guard is not None:
-            guard.check(url, "GET")          # scope gate before the browser leaves for `url`
+            guard.resolve_url(url, "GET")    # host/path/DNS preflight before navigation
         page.goto(url, wait_until=goto_wait)
+        if guard is not None:
+            try:
+                guard.resolve_url(page.url, "GET")  # validate the final URL after redirects
+            except ScopeViolation:
+                page.goto("about:blank", wait_until="load")
+                raise
     result = {"origin": "", "cookies": [], "local_storage": {}}
     blocked: list[str] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx = browser.new_context()
+        # Target requests must not inherit a system/browser proxy. Downloads are
+        # disabled so an untrusted page cannot persist large files to user paths.
+        browser = p.chromium.launch(headless=headless, args=["--no-proxy-server"])
+        ctx = browser.new_context(accept_downloads=False)
         if stealth:
             _apply_stealth(ctx)
         if guard is not None:
@@ -159,6 +167,11 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                     blocked.append(f"{req.method} {url}")
                     route.abort(); return
                 try:
+                    guard.resolve_url(url, req.method, enforce_method=False)
+                except ScopeViolation:
+                    blocked.append(f"DNS {req.method} {url}")
+                    route.abort(); return
+                try:
                     guard.gate()                          # shared per-target rate limit + request budget
                 except ScopeViolation:
                     blocked.append(f"BUDGET {req.method} {url}")
@@ -172,9 +185,12 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                     route.abort(); return
                 if 300 <= resp.status < 400:
                     target = urljoin(url, resp.headers.get("location", ""))
-                    if target and not scope_allows_request(guard, target, "GET")[0]:
-                        blocked.append(f"REDIRECT {target}")
-                        route.abort(); return
+                    if target:
+                        try:
+                            guard.resolve_url(target, "GET", enforce_method=False)
+                        except ScopeViolation:
+                            blocked.append(f"REDIRECT {target}")
+                            route.abort(); return
                 route.fulfill(response=resp)
             ctx.route("**/*", _route)
         if inject_cookies:

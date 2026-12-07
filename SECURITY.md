@@ -33,9 +33,22 @@ severity, because that boundary is the whole safety model.
 This tool is for testing systems you are **explicitly authorized** to test
 (your own, or a bug-bounty/pentest program whose scope and rules you follow).
 
-- **`scope.yaml` is the authorization contract.** Every request is checked against
-  it before it leaves your machine; there is no "test everything" mode. Fill it
-  from the program's policy page, and keep it accurate.
+- **`scope.yaml` is a technical boundary, not legal authorization.** It cannot
+  verify that permission exists, is current, or covers a particular test. Read
+  the target's current policy, obtain permission independently, and keep the
+  scope file aligned with that permission. An incorrect or stale file can still
+  cause unauthorized traffic.
+- **Built-in target requests** pass through the scope guard, which checks host,
+  port, path, resolved addresses, and every manually followed request. Private
+  and non-public addresses are blocked by default; `rules.allow_private_addresses`
+  is an explicit opt-in for self-owned local or private test targets.
+- **External components have a wider boundary.** Browser requests are intercepted
+  and rechecked, but browser DNS resolution cannot be pinned by the HTTP adapter.
+  Browser downloads are disabled by default.
+  MCP servers and plugins execute outside the guarded request path; MCP checks
+  declared targets and pins tool schemas, but cannot control a server's internal
+  requests, redirects, filesystem access, or subprocesses. Use reviewed
+  integrations in isolated test environments.
 - **Non-destructive by default.** `DELETE`/`PUT`/`PATCH` are blocked unless you
   deliberately set `destructive_allowed: true`. `GET`/`POST` are allowed (login
   and the business-logic/race checks need `POST`), so it is not *purely*
@@ -61,13 +74,24 @@ reasons, it sends to that provider, in its prompts:
 - **snippets of response bodies** (capped) and the agent's own observations/notes,
 - the goal and plan text.
 
+`llm.redact_cloud_prompts` defaults to `true` and applies local secret scrubbing
+plus replacement of private IP literals and common local hostnames before a
+Claude/OpenAI request is sent. This is a targeted reduction, not anonymization:
+public target names, response content, and goals may still identify the system.
+Set it to `false` only when the lost private-address context would prevent the
+intended analysis and you accept sending that context to the provider.
+
 Your provider **API key** is read from the environment (`ANTHROPIC_API_KEY` /
 `OPENAI_API_KEY`). The provider may log or retain that data under its own policy.
 The run prints a one-line notice when a cloud brain is active. **If target data
 must not leave your machine, use the local Ollama brain.**
 
 **Evidence on disk.** Captured request/response pairs go to the evidence
-directory (`evidence/` by default). Passwords, tokens, and JWTs in bodies/URLs
+directory (`evidence/` by default). HTTP response bodies are capped at 5 MB by
+default (`rules.max_response_bytes`, max 50 MB). Each stored record and check
+verdict has a SHA-256 digest; traffic records are hash-chained. These hashes are
+not externally signed, so they detect ordinary tampering but do not prove who
+created an artifact. Passwords, tokens, and JWTs in bodies/URLs
 are redacted by default (`evidence.scrub_secrets`; set `log_bodies: false` to
 drop bodies entirely). Test-account passwords and session cookies are **not**
 written to the state DB unless you set `persist_credentials: true`. Treat the

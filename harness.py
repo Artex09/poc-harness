@@ -1,27 +1,29 @@
 """
 PoC validation harness for AUTHORIZED bug-bounty testing.
 
-Design rule #1 (non-negotiable): every outbound request passes through
-ScopeGuard.check() first. If the host is not explicitly in scope for the
-loaded program, the request is refused before it leaves this machine.
-That single gate is what keeps a proof-of-concept from ever touching a
-third party or an out-of-scope asset.
+Design rule #1: every built-in HTTP request passes through the ScopeGuard,
+which checks host/port/path, resolves and validates every address, and dials
+the exact validated IP. Browser and MCP traffic have separate documented
+limits because their network stacks run outside GuardedSession.
 
 Design rule #2: default to non-destructive. DELETE/PUT/PATCH are blocked
 unless you deliberately enable them in scope.yaml for a specific test.
 
-Design rule #3: capture everything, leak nothing. Full request/response
-pairs are logged as evidence, but your own Cookie/Authorization values are
-redacted so you never paste a live session token into a report.
+Design rule #3: capture bounded, secret-scrubbed request/response evidence.
+Response bodies are capped and hash-chained records make ordinary edits
+detectable; hashes do not prove who created an artifact.
 """
 from __future__ import annotations
 
 import datetime as dt
 import email.utils
 import fnmatch
+import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 from urllib.parse import urlparse
@@ -40,6 +42,9 @@ _KV_QUERY = re.compile(rf"(?i)\b({_SECRET_KEY})=([^&\s\"']+)")
 _KV_JSON = re.compile(rf"(?i)(\"(?:{_SECRET_KEY})\"\s*:\s*)\"[^\"]*\"")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
+_IP_LITERAL = re.compile(
+    r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|"
+    r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
 
 
 def scrub_secrets(text: str) -> str:
@@ -52,6 +57,27 @@ def scrub_secrets(text: str) -> str:
     text = _JWT.sub("<redacted-jwt>", text)
     text = _BEARER.sub("Bearer <redacted>", text)
     return text
+
+
+def redact_cloud_prompt(text: str) -> str:
+    """Locally scrub credentials and non-public IP literals before cloud LLM calls."""
+    value = scrub_secrets(text or "")
+
+    def redact_ip(match):
+        candidate = match.group(0).strip("[]")
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            return match.group(0)
+        effective = (address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address)
+                     and address.ipv4_mapped else address)
+        return "<private-ip>" if not effective.is_global else match.group(0)
+
+    value = _IP_LITERAL.sub(redact_ip, value)
+    value = re.sub(r"(?i)(?<![\w.-])localhost(?![\w.-])", "<local-host>", value)
+    value = re.sub(r"(?i)(?<![\w.-])([a-z0-9-]+\.(?:local|internal|lan))(?![\w.-])",
+                   "<local-host>", value)
+    return value
 
 
 class EvidencePolicy:
@@ -83,11 +109,44 @@ def load_scope(path: str) -> "ScopeGuard":
     return ScopeGuard(cfg)
 
 
+def _scope_pattern(value: str) -> str:
+    """Canonicalize IDNs/IP literals in an in-scope host or host:port pattern."""
+    raw = str(value).strip().lower()
+    wildcard = raw.startswith("*.")
+    if wildcard:
+        raw = raw[2:]
+    port = ""
+    bracketed = raw.startswith("[")
+    if raw.startswith("[") and "]" in raw:
+        closing = raw.index("]")
+        host = raw[1:closing]
+        suffix = raw[closing + 1:]
+        port = suffix[1:] if suffix.startswith(":") else ""
+    elif raw.count(":") > 1:
+        host = raw
+    elif ":" in raw and raw.rsplit(":", 1)[1].isdigit():
+        host, port = raw.rsplit(":", 1)
+    else:
+        host = raw
+    try:
+        canonical = ipaddress.ip_address(host).compressed.lower()
+    except ValueError:
+        try:
+            canonical = host.rstrip(".").encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            canonical = host.rstrip(".").lower()
+    if ":" in canonical and (port or bracketed):
+        canonical = f"[{canonical}]"
+    if port:
+        canonical += f":{port}"
+    return ("*." if wildcard else "") + canonical
+
+
 class ScopeGuard:
     def __init__(self, cfg: dict):
         self.program = cfg.get("program", "UNKNOWN PROGRAM")
-        self.in_scope = [h.lower() for h in (cfg.get("in_scope_hosts") or [])]
-        self.out_scope = [h.lower() for h in (cfg.get("out_of_scope_hosts") or [])]
+        self.in_scope = [_scope_pattern(h) for h in (cfg.get("in_scope_hosts") or [])]
+        self.out_scope = [_scope_pattern(h) for h in (cfg.get("out_of_scope_hosts") or [])]
         self.out_paths = list(cfg.get("out_of_scope_paths") or [])   # fnmatch on URL path
         # Headers applied to EVERY request from every session on this target.
         # Programs often mandate a researcher-ID header (e.g. HackerOne's
@@ -96,6 +155,9 @@ class ScopeGuard:
         rules = cfg.get("rules") or {}
         self.max_rps = float(rules.get("max_requests_per_second", 2))
         self.destructive_allowed = bool(rules.get("destructive_allowed", False))
+        # Private destinations are denied unless the program scope explicitly
+        # describes an operator-owned local/private test environment.
+        self.allow_private_addresses = bool(rules.get("allow_private_addresses", False))
         # Retries are bounded and GuardedSession applies them only to safe,
         # idempotent methods. Each attempt consumes the normal request budget.
         self.retry_attempts = 2
@@ -103,6 +165,8 @@ class ScopeGuard:
         self.retry_max_backoff_seconds = 2.0
         self.retry_max_after_seconds = 3.0
         self.retry_status_codes = {429, 502, 503, 504}
+        self.max_response_bytes = max(1024, min(
+            50_000_000, int(rules.get("max_response_bytes", 5_000_000))))
         # Shared, per-TARGET budget/throttle across every GuardedSession using this guard.
         self.max_requests = int(rules.get("max_requests", 0))        # 0 = unlimited; set from config
         self._rlock = threading.Lock()
@@ -115,6 +179,77 @@ class ScopeGuard:
     def _host_match(self, host, hostport, patterns):
         return any(fnmatch.fnmatch(host, p) or fnmatch.fnmatch(hostport, p) for p in patterns)
 
+    def _parse_url(self, url: str):
+        try:
+            parsed = urlparse(url)
+            port = parsed.port
+        except (TypeError, ValueError) as exc:
+            raise ScopeViolation(f"BLOCKED: malformed target URL: {exc}") from exc
+        if port == 0:
+            raise ScopeViolation("BLOCKED: target URL port must be between 1 and 65535.")
+        if parsed.scheme.lower() not in {"http", "https"}:
+            raise ScopeViolation("BLOCKED: only http and https targets are permitted.")
+        if parsed.username is not None or parsed.password is not None:
+            raise ScopeViolation("BLOCKED: target URLs must not contain embedded credentials.")
+        raw_host = parsed.hostname
+        if not raw_host or "%" in raw_host:
+            raise ScopeViolation("BLOCKED: target URL has no valid host or uses an IPv6 zone ID.")
+        try:
+            address = ipaddress.ip_address(raw_host)
+            host = address.compressed.lower()
+        except ValueError:
+            try:
+                host = raw_host.rstrip(".").encode("idna").decode("ascii").lower()
+            except UnicodeError as exc:
+                raise ScopeViolation("BLOCKED: target hostname is not valid IDNA.") from exc
+            labels = host.split(".")
+            if (len(host) > 253 or any(
+                    not label or len(label) > 63
+                    or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                    for label in labels)):
+                raise ScopeViolation("BLOCKED: target hostname contains invalid characters.")
+        hostport = (f"[{host}]:{port}" if ":" in host and port
+                    else f"[{host}]" if ":" in host
+                    else f"{host}:{port}" if port else host)
+        return parsed, host, hostport, port or (443 if parsed.scheme.lower() == "https" else 80)
+
+    def _validate_address(self, address: str) -> str:
+        ip = ipaddress.ip_address(address)
+        effective = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped else ip
+        if (effective.is_unspecified or effective.is_multicast or effective.is_link_local
+                or effective.is_reserved):
+            raise ScopeViolation(f"BLOCKED: target resolves to a non-routable address ({ip}).")
+        if not effective.is_global:
+            if not self.allow_private_addresses or not (effective.is_private or effective.is_loopback):
+                raise ScopeViolation(
+                    f"BLOCKED: target resolves to private/non-public address ({ip}); "
+                    "private testing requires rules.allow_private_addresses: true.")
+        return ip.compressed
+
+    def resolve_host(self, host: str, port: int) -> list[str]:
+        """Resolve and validate every address; return the exact IPs safe to dial."""
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise ScopeViolation(f"BLOCKED: could not resolve target hostname {host!r}.") from exc
+            candidates = sorted({record[4][0] for record in records})
+        else:
+            candidates = [literal.compressed]
+        if not candidates:
+            raise ScopeViolation(f"BLOCKED: target hostname {host!r} resolved to no addresses.")
+        # Reject mixed public/private answers as a whole. Never filter the private
+        # result and silently continue with a public address.
+        return [self._validate_address(item) for item in candidates]
+
+    def resolve_url(self, url: str, method: str = "GET", enforce_method: bool = True) -> list[str]:
+        """Scope-check and resolve a URL immediately before network dispatch."""
+        self.check(url, method, enforce_method=enforce_method)
+        _, host, _, port = self._parse_url(url)
+        return self.resolve_host(host, port)
+
     def check(self, url: str, method: str, enforce_method: bool = True) -> None:
         """Gate a URL against scope: host, host:port, and out-of-scope paths.
 
@@ -124,11 +259,7 @@ class ScopeGuard:
         the question is only "is this host/path in scope", and aborting the app's
         own non-GET request would just break the page mid-load.
         """
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if not host:
-            raise ScopeViolation(f"Could not parse a host from URL: {url!r}")
-        hostport = f"{host}:{parsed.port}" if parsed.port else host
+        parsed, host, hostport, _ = self._parse_url(url)
         path = parsed.path or "/"
 
         if self._host_match(host, hostport, self.out_scope):
@@ -141,6 +272,12 @@ class ScopeGuard:
             raise ScopeViolation(
                 f"BLOCKED: {hostport} is not in scope for {self.program}. "
                 f"Add it to scope.yaml only if the program authorizes it.")
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            self._validate_address(literal.compressed)
         if enforce_method and method.upper() in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
             raise ScopeViolation(
                 f"BLOCKED: {method} is destructive and destructive_allowed is false. "
@@ -166,6 +303,78 @@ class ScopeGuard:
         return self._count
 
 
+def _pinned_pool_manager_class(guard):
+    """Build urllib3 pools that dial the IP they just validated, retaining TLS SNI."""
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+    from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+    from urllib3.exceptions import NewConnectionError
+    from urllib3.poolmanager import PoolManager, pool_classes_by_scheme as _pool_classes_by_scheme
+    from urllib3.util.connection import create_connection
+
+    class PinnedMixin:
+        _scope_guard = guard
+
+        def _new_conn(self):
+            try:
+                addresses = self._scope_guard.resolve_host(self.host, self.port)
+            except Exception as exc:
+                raise NewConnectionError(self, f"scope DNS validation failed: {exc}") from exc
+            last_error = None
+            for address in addresses:
+                try:
+                    # Connect to the IP literal returned by the validated lookup.
+                    # HTTPSConnection.connect still uses self.host for SNI and cert checks.
+                    return create_connection(
+                        (address, self.port), timeout=self.timeout,
+                        source_address=self.source_address,
+                        socket_options=self.socket_options,
+                    )
+                except OSError as exc:
+                    last_error = exc
+            raise NewConnectionError(self, f"could not connect to validated target IPs: {last_error}")
+
+    class PinnedHTTPConnection(PinnedMixin, HTTPConnection):
+        pass
+
+    class PinnedHTTPSConnection(PinnedMixin, HTTPSConnection):
+        pass
+
+    class PinnedHTTPPool(HTTPConnectionPool):
+        ConnectionCls = PinnedHTTPConnection
+
+    class PinnedHTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = PinnedHTTPSConnection
+
+    class PinnedPoolManager(PoolManager):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # urllib3 assigns the module-level mapping on each instance, so a
+            # subclass class attribute alone does not override its pool factory.
+            self.pool_classes_by_scheme = {
+                **_pool_classes_by_scheme,
+                "http": PinnedHTTPPool,
+                "https": PinnedHTTPSPool,
+            }
+
+    return PinnedPoolManager
+
+
+class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
+    def __init__(self, guard):
+        self._manager_class = _pinned_pool_manager_class(guard)
+        super().__init__(max_retries=0)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        self._pool_connections = connections
+        self._pool_maxsize = maxsize
+        self._pool_block = block
+        self.poolmanager = self._manager_class(
+            num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        raise ScopeViolation("BLOCKED: proxy transport is disabled for scoped target requests.")
+
+
 def _redact(headers: dict) -> dict:
     out = {}
     for k, v in headers.items():
@@ -186,7 +395,8 @@ def _safe_body(body) -> str:
 
 def http_evidence_entry(policy, label, method, url, status,
                         req_headers=None, req_body=None,
-                        resp_headers=None, resp_text="", resp_len=None) -> dict:
+                        resp_headers=None, resp_text="", resp_len=None,
+                        resp_sha256=None, resp_truncated=False) -> dict:
     """Build one evidence.jsonl record from raw HTTP parts, applying an
     EvidencePolicy (secret scrubbing, body caps, header redaction).
 
@@ -204,15 +414,47 @@ def http_evidence_entry(policy, label, method, url, status,
         "status": status,
         "resp_headers": _redact(dict(resp_headers or {})),
         "resp_len": resp_len if resp_len is not None else len(resp_text or ""),
+        "resp_sha256": resp_sha256 or hashlib.sha256(
+            (resp_text or "").encode("utf-8", "replace")).hexdigest(),
+        "resp_truncated": bool(resp_truncated),
         "resp_snippet": pol.body(resp_text or ""),
     }
 
 
+_EVIDENCE_LOCKS: dict[str, threading.Lock] = {}
+_EVIDENCE_LOCKS_GUARD = threading.Lock()
+
+
+def _evidence_lock(path: str) -> threading.Lock:
+    key = os.path.abspath(path)
+    with _EVIDENCE_LOCKS_GUARD:
+        return _EVIDENCE_LOCKS.setdefault(key, threading.Lock())
+
+
 def write_evidence(evidence_dir: str, entry: dict) -> None:
-    """Append one record to evidence.jsonl (the raw traffic log)."""
+    """Append a secret-scrubbed, hash-chained record to evidence.jsonl."""
     os.makedirs(evidence_dir, exist_ok=True)
-    with open(os.path.join(evidence_dir, "evidence.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    path = os.path.join(evidence_dir, "evidence.jsonl")
+    with _evidence_lock(path):
+        previous = ""
+        if os.path.isfile(path) and os.path.getsize(path):
+            last_line = ""
+            with open(path, "r", encoding="utf-8") as existing:
+                for line in existing:
+                    if line.strip():
+                        last_line = line
+            if last_line:
+                try:
+                    previous = str(json.loads(last_line).get("evidence_sha256", ""))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("cannot append to malformed evidence.jsonl") from exc
+        record = dict(entry)
+        record["previous_evidence_sha256"] = previous or None
+        canonical = json.dumps(record, sort_keys=True, ensure_ascii=False,
+                               separators=(",", ":"))
+        record["evidence_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
 class GuardedSession:
@@ -223,6 +465,11 @@ class GuardedSession:
         self.evidence_dir = evidence_dir
         self.label = label
         self.s = requests.Session()
+        # Do not inherit HTTP_PROXY/HTTPS_PROXY or .netrc credentials; target traffic
+        # must use the validated direct socket path below.
+        self.s.trust_env = False
+        self.s.mount("http://", _PinnedHTTPAdapter(guard))
+        self.s.mount("https://", _PinnedHTTPAdapter(guard))
         # Program-mandated default headers (e.g. X-HackerOne-Research) on every request.
         self.s.headers.update(getattr(guard, "request_headers", {}) or {})
         self._last = 0.0
@@ -231,17 +478,28 @@ class GuardedSession:
     def request(self, method: str, url: str, **kw) -> requests.Response:
         method = method.upper()
         kw.setdefault("timeout", 30)
-        kw.setdefault("allow_redirects", False)
+        if kw.pop("allow_redirects", False):
+            raise ScopeViolation(
+                "BLOCKED: automatic redirects are disabled; inspect and scope-check each Location first.")
+        if kw.get("proxies") or self.s.proxies:
+            raise ScopeViolation("BLOCKED: proxy transport is disabled for scoped target requests.")
+        kw.pop("proxies", None)
+        kw["allow_redirects"] = False
+        kw["stream"] = True  # bounded read below; callers cannot force an unbounded body
         retry_safe = method in {"GET", "HEAD", "OPTIONS"}
         attempts = max(0, int(getattr(self.guard, "retry_attempts", 0))) if retry_safe else 0
         retry_statuses = set(getattr(self.guard, "retry_status_codes", {429, 502, 503, 504}))
 
         for attempt in range(attempts + 1):
-            self.guard.check(url, method)      # scope gate before every attempt
+            self.guard.resolve_url(url, method)  # scope + DNS gate before every attempt
             self.guard.gate()                  # retries consume the shared budget
+            resp = None
             try:
                 resp = self.s.request(method, url, **kw)
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+                self._consume_bounded(resp)
+            except requests.exceptions.RequestException:
+                if resp is not None:
+                    resp.close()
                 if attempt >= attempts:
                     raise
                 time.sleep(self._retry_delay(attempt))
@@ -255,6 +513,32 @@ class GuardedSession:
             time.sleep(delay)
 
         raise RuntimeError("request retry loop exited unexpectedly")
+
+    def _consume_bounded(self, resp: requests.Response) -> None:
+        limit = int(getattr(self.guard, "max_response_bytes", 5_000_000))
+        chunks = []
+        captured = 0
+        truncated = False
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            remaining = limit - captured
+            if len(chunk) > remaining:
+                chunks.append(chunk[:remaining])
+                captured += remaining
+                truncated = True
+                break
+            chunks.append(chunk)
+            captured += len(chunk)
+        body = b"".join(chunks)
+        resp._content = body
+        resp._content_consumed = True
+        resp._poc_body_truncated = truncated
+        resp._poc_body_sha256 = hashlib.sha256(body).hexdigest()
+        if truncated:
+            # The unread response is closed instead of being allowed to consume
+            # unbounded memory or bandwidth in this process.
+            resp.close()
 
     def _retry_delay(self, attempt: int, response=None) -> float:
         base = max(0.0, float(getattr(self.guard, "retry_backoff_seconds", 0.25)))
@@ -288,7 +572,12 @@ class GuardedSession:
         entry = http_evidence_entry(
             pol, self.label, req.method, req.url, resp.status_code,
             req_headers=dict(req.headers), req_body=req.body,
-            resp_headers=dict(resp.headers), resp_text=resp.text, resp_len=len(resp.content))
+            resp_headers=dict(resp.headers), resp_text=resp.text,
+            resp_len=(int(resp.headers["Content-Length"])
+                      if resp.headers.get("Content-Length", "").isdigit()
+                      else len(resp.content)),
+            resp_sha256=getattr(resp, "_poc_body_sha256", None),
+            resp_truncated=getattr(resp, "_poc_body_truncated", False))
         write_evidence(self.evidence_dir, entry)
 
 
@@ -340,18 +629,109 @@ def summarize_response(text: str, content_type: str = "", max_chars: int = 3000)
             "original_length": len(raw)}
 
 
+class CheckOutcome:
+    """Three-state result from a deterministic check oracle.
+
+    The spec's verification model has exactly three terminal states:
+      CONFIRMED  - the oracle produced positive evidence of the issue.
+      DISPROVEN  - a negative control actively showed the issue is absent
+                   (only differential checks with a working baseline can reach this).
+      UNKNOWN    - insufficient evidence; the probe could not run, or the
+                   result was ambiguous. This is NOT a safety claim.
+
+    bool(outcome) is True only for CONFIRMED, so existing callers that treat the
+    return value as "is it vulnerable?" keep working unchanged.
+    """
+
+    CONFIRMED = "CONFIRMED"
+    DISPROVEN = "DISPROVEN"
+    UNKNOWN = "UNKNOWN"
+    _STATES = (CONFIRMED, DISPROVEN, UNKNOWN)
+
+    __slots__ = ("state", "verdict")
+
+    def __init__(self, state: str, verdict: dict | None = None):
+        if state not in self._STATES:
+            raise ValueError(f"invalid check state: {state!r}")
+        self.state = state
+        self.verdict = verdict or {}
+
+    @property
+    def confirmed(self) -> bool:
+        return self.state == self.CONFIRMED
+
+    @property
+    def disproven(self) -> bool:
+        return self.state == self.DISPROVEN
+
+    @property
+    def unknown(self) -> bool:
+        return self.state == self.UNKNOWN
+
+    def __bool__(self) -> bool:
+        return self.state == self.CONFIRMED
+
+    def __str__(self) -> str:
+        return self.state
+
+    def __repr__(self) -> str:
+        return f"CheckOutcome({self.state})"
+
+
+def finalize_verdict(evidence_dir: str, verdict: dict, state: str) -> "CheckOutcome":
+    """Stamp a verdict with its terminal state, persist it, and return a CheckOutcome.
+
+    Checks call this instead of setting `confirmed`/`disproven` by hand so the
+    three-state model stays consistent between the verdict log and the tool result.
+    """
+    if state not in CheckOutcome._STATES:
+        raise ValueError(f"invalid check state: {state!r}")
+    verdict = dict(verdict)
+    verdict["confirmed"] = state == CheckOutcome.CONFIRMED
+    # Only a real negative control disproves; absence of evidence stays UNKNOWN.
+    verdict["disproven"] = state == CheckOutcome.DISPROVEN
+    record_verdict(evidence_dir, verdict)
+    return CheckOutcome(state, verdict)
+
+
 def record_verdict(evidence_dir: str, verdict: dict) -> None:
-    """Append a check's structured verdict for the report generator."""
+    """Append deterministic-oracle state and a hash for each check verdict."""
     verdict = dict(verdict)
     verdict.setdefault("ts", dt.datetime.now(dt.timezone.utc).isoformat())
+    terminal = ("CONFIRMED" if verdict.get("confirmed") is True else
+                "DISPROVEN" if verdict.get("disproven") is True else "UNKNOWN")
+    verdict["terminal_state"] = terminal
+    verdict["oracle"] = {
+        "authority": "deterministic_check",
+        "check": verdict.get("check", "unknown"),
+        "state": terminal,
+    }
+    evidence_path = os.path.join(evidence_dir, "evidence.jsonl")
+    with _evidence_lock(evidence_path):
+        has_evidence = os.path.isfile(evidence_path) and os.path.getsize(evidence_path)
+        last_line = ""
+        if has_evidence:
+            with open(evidence_path, "r", encoding="utf-8") as stream:
+                for line in stream:
+                    if line.strip():
+                        last_line = line
+        if last_line:
+            try:
+                verdict["oracle"]["last_evidence_sha256"] = json.loads(last_line).get("evidence_sha256")
+            except (TypeError, ValueError):
+                pass
+    canonical = json.dumps(verdict, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"))
+    verdict["evidence_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     path = os.path.join(evidence_dir, "verdicts.json")
-    data = []
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    data.append(verdict)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    with _evidence_lock(path):
+        data = []
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        data.append(verdict)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
 
 
 if __name__ == "__main__":
