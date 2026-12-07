@@ -101,6 +101,9 @@ python selftest/compare_benchmarks.py --help   # strict same-suite/same-case com
 These scripts use a deliberately-vulnerable loopback app. The benchmark also runs
 secure controls and reports true/false positives, accuracy, and per-check latency;
 its small fixture set is a regression baseline, not a prediction of real-world accuracy.
+Published results (deterministic oracles 6/6; the `qwen2.5:7b` autonomous agent 0/3
+on the same fixture, with a failure analysis) are in
+[`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md).
 The end-to-end demo recons the target, makes two accounts, **confirms IDOR + reflected
 XSS + a true per-user IDOR + blind SSRF**, and writes a Markdown report (its path is printed at the end).
 

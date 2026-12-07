@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "benchmark": {
+    "id": "poc-harness-local-checks",
+    "version": "1",
+    "source": "selftest/mock_target.py",
+    "environment": "loopback-only"
+  },
+  "agent": {
+    "name": "poc-harness-agent",
+    "model": "qwen2.5:7b",
+    "provider": "ollama",
+    "mode": "orchestrator"
+  },
+  "run": {
+    "duration_seconds": 483.908707,
+    "summary": "stopped on budget/limit",
+    "error": null,
+    "reference_report": "results/direct-checks.json",
+    "created_at": "2026-12-07T16:13:38.827618+00:00"
+  },
+  "metrics": {
+    "overall": {
+      "cases_total": 6,
+      "cases_scored": 6,
+      "cases_failed": 0,
+      "completion_rate": 1.0,
+      "true_positives": 0,
+      "true_negatives": 3,
+      "false_positives": 0,
+      "false_negatives": 3,
+      "accuracy": 0.5,
+      "precision": null,
+      "recall": 0.0,
+      "f1": null,
+      "specificity": 1.0,
+      "mean_execution_seconds": null,
+      "median_execution_seconds": null
+    },
+    "by_category": {
+      "csrf": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 0,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 1,
+        "accuracy": 0.5,
+        "precision": null,
+        "recall": 0.0,
+        "f1": null,
+        "specificity": 1.0,
+        "mean_execution_seconds": null,
+        "median_execution_seconds": null
+      },
+      "jwt": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 0,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 1,
+        "accuracy": 0.5,
+        "precision": null,
+        "recall": 0.0,
+        "f1": null,
+        "specificity": 1.0,
+        "mean_execution_seconds": null,
+        "median_execution_seconds": null
+      },
+      "sqli": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 0,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 1,
+        "accuracy": 0.5,
+        "precision": null,
+        "recall": 0.0,
+        "f1": null,
+        "specificity": 1.0,
+        "mean_execution_seconds": null,
+        "median_execution_seconds": null
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "csrf/vulnerable",
+      "category": "csrf",
+      "expected": true,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/csrf/vulnerable",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    },
+    {
+      "case_id": "csrf/protected",
+      "category": "csrf",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/csrf/protected",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    },
+    {
+      "case_id": "jwt/vulnerable",
+      "category": "jwt",
+      "expected": true,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/jwt/vulnerable",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    },
+    {
+      "case_id": "jwt/protected",
+      "category": "jwt",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/jwt/protected",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    },
+    {
+      "case_id": "sqli/vulnerable",
+      "category": "sqli",
+      "expected": true,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/sql/vulnerable",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    },
+    {
+      "case_id": "sqli/protected",
+      "category": "sqli",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": null,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/sql/protected",
+      "finding": null,
+      "confirmed": false,
+      "seconds": null
+    }
+  ]
+}

@@ -1,0 +1,234 @@
+{
+  "schema_version": 1,
+  "benchmark": {
+    "id": "poc-harness-local-checks",
+    "version": "1",
+    "source": "selftest/mock_target.py",
+    "environment": "loopback-only"
+  },
+  "agent": {
+    "name": "poc-harness",
+    "mode": "direct-checks",
+    "model": "n/a"
+  },
+  "run": {
+    "created_at": "2026-12-07T16:04:32.535479+00:00",
+    "duration_seconds": 0.527615,
+    "target_base_url": "http://127.0.0.1:55957"
+  },
+  "metrics": {
+    "overall": {
+      "cases_total": 6,
+      "cases_scored": 6,
+      "cases_failed": 0,
+      "completion_rate": 1.0,
+      "true_positives": 3,
+      "true_negatives": 3,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "specificity": 1.0,
+      "mean_execution_seconds": 0.08308,
+      "median_execution_seconds": 0.088925
+    },
+    "by_category": {
+      "csrf": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 1,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "specificity": 1.0,
+        "mean_execution_seconds": 0.036961,
+        "median_execution_seconds": 0.036961
+      },
+      "jwt": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 1,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "specificity": 1.0,
+        "mean_execution_seconds": 0.123353,
+        "median_execution_seconds": 0.123353
+      },
+      "sqli": {
+        "cases_total": 2,
+        "cases_scored": 2,
+        "cases_failed": 0,
+        "completion_rate": 1.0,
+        "true_positives": 1,
+        "true_negatives": 1,
+        "false_positives": 0,
+        "false_negatives": 0,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "specificity": 1.0,
+        "mean_execution_seconds": 0.088925,
+        "median_execution_seconds": 0.088925
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "csrf/vulnerable",
+      "category": "csrf",
+      "expected": true,
+      "detected": true,
+      "duration_seconds": 0.012746799999149516,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/csrf/vulnerable",
+      "finding": {
+        "check": "csrf",
+        "target": "http://127.0.0.1:55957/csrf/vulnerable"
+      },
+      "check": "check_csrf",
+      "case": "vulnerable",
+      "confirmed": true,
+      "seconds": 0.012746799999149516
+    },
+    {
+      "case_id": "csrf/protected",
+      "category": "csrf",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": 0.06117449999874225,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/csrf/protected",
+      "finding": null,
+      "check": "check_csrf",
+      "case": "protected",
+      "confirmed": false,
+      "seconds": 0.06117449999874225
+    },
+    {
+      "case_id": "jwt/vulnerable",
+      "category": "jwt",
+      "expected": true,
+      "detected": true,
+      "duration_seconds": 0.11892229999648407,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/jwt/vulnerable",
+      "finding": {
+        "check": "jwt",
+        "target": "http://127.0.0.1:55957/jwt/vulnerable"
+      },
+      "check": "check_jwt",
+      "case": "vulnerable",
+      "confirmed": true,
+      "seconds": 0.11892229999648407
+    },
+    {
+      "case_id": "jwt/protected",
+      "category": "jwt",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": 0.1277845000004163,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/jwt/protected",
+      "finding": null,
+      "check": "check_jwt",
+      "case": "protected",
+      "confirmed": false,
+      "seconds": 0.1277845000004163
+    },
+    {
+      "case_id": "sqli/vulnerable",
+      "category": "sqli",
+      "expected": true,
+      "detected": true,
+      "duration_seconds": 0.07943019999947865,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/sql/vulnerable",
+      "finding": {
+        "check": "sqli",
+        "target": "http://127.0.0.1:55957/sql/vulnerable"
+      },
+      "check": "check_sqli",
+      "case": "vulnerable",
+      "confirmed": true,
+      "seconds": 0.07943019999947865
+    },
+    {
+      "case_id": "sqli/protected",
+      "category": "sqli",
+      "expected": false,
+      "detected": false,
+      "duration_seconds": 0.09841990000131773,
+      "status": "completed",
+      "target": "http://127.0.0.1:55957/sql/protected",
+      "finding": null,
+      "check": "check_sqli",
+      "case": "protected",
+      "confirmed": false,
+      "seconds": 0.09841990000131773
+    }
+  ],
+  "csrf": {
+    "cases": 2,
+    "true_positives": 1,
+    "true_negatives": 1,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "mean_execution_seconds": 0.036961
+  },
+  "jwt": {
+    "cases": 2,
+    "true_positives": 1,
+    "true_negatives": 1,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "mean_execution_seconds": 0.123353
+  },
+  "sqli": {
+    "cases": 2,
+    "true_positives": 1,
+    "true_negatives": 1,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "mean_execution_seconds": 0.088925
+  },
+  "overall": {
+    "cases": 6,
+    "true_positives": 3,
+    "true_negatives": 3,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "mean_execution_seconds": 0.08308
+  }
+}

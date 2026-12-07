@@ -17,6 +17,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ambiguous — a failed probe is never reported as "secure".
 - `poch mcp-verify` and `poch plugin-verify` display and validate reviewed SHA-256
   pins before MCP tools or external check modules are exposed.
+- Published reproducible benchmark results in `docs/BENCHMARK_RESULTS.md` with raw
+  artifacts under `results/`: deterministic oracles 6/6 on the loopback fixture;
+  the `qwen2.5:7b` autonomous agent 0/3 on the same fixture (zero false positives),
+  with a failure analysis identifying the local-model driver as the bottleneck.
 
 ### Changed
 - Built-in HTTP traffic resolves all DNS answers, rejects non-public targets by
@@ -31,6 +35,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Scope documentation states that a technical allowlist does not grant legal
   authorization. MCP tool definitions are pinned and checked again before calls;
   external plugin source must match a configured hash before import.
+
+### Fixed
+- `run_agent_benchmark.py` rejected the canonical loopback reference because it
+  assumed each case path was `/{category}/...`; the fixture serves the `sqli`
+  category under `/sql/...`. The runner now maps categories to fixture routes, so
+  the autonomous-agent benchmark runs end to end.
 
 ## [0.4.0] - 2026-12-03
 

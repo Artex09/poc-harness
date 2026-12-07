@@ -60,8 +60,11 @@ def main(argv=None) -> int:
                 or parsed.query or parsed.fragment or parsed.port is None):
             parser.error("reference must point to the poc-harness loopback benchmark on 127.0.0.1")
         base_port = parsed.port
+        # The fixture serves the sqli category under the /sql route, so the
+        # canonical path is keyed by the fixture route, not the category name.
+        _route = {"csrf": "csrf", "jwt": "jwt", "sqli": "sql"}
         expected_cases = {
-            f"{category}/{case}": (f"/{category}/{case}", case == "vulnerable")
+            f"{category}/{case}": (f"/{_route[category]}/{case}", case == "vulnerable")
             for category in ("csrf", "jwt", "sqli")
             for case in ("vulnerable", "protected")
         }
