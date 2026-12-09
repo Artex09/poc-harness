@@ -45,8 +45,14 @@ This tool is for testing systems you are **explicitly authorized** to test
 - **External components have a wider boundary.** Browser requests are intercepted
   and rechecked, but browser DNS resolution cannot be pinned by the HTTP adapter.
   Browser downloads are disabled by default.
-  MCP servers and plugins execute outside the guarded request path; MCP checks
-  declared targets and pins tool schemas, but cannot control a server's internal
+  External (non-builtin) `TOOL_PLUGIN` modules run in an **isolated subprocess**
+  by default (`plugins.isolate_subprocess`) with a **scrubbed environment** (no
+  API keys or inherited secrets) and their HTTP **routed back through the parent
+  scope guard**, so a plugin cannot read parent-process secrets or reach
+  out-of-scope hosts. That is process isolation, not full OS/container sandboxing.
+  MCP servers still execute outside the guarded request path (stdio servers get a
+  scrubbed environment by default, `mcp.allow_env_inherit`); MCP checks declared
+  targets and pins tool schemas, but cannot control a server's own internal
   requests, redirects, filesystem access, or subprocesses. Use reviewed
   integrations in isolated test environments.
 - **Non-destructive by default.** `DELETE`/`PUT`/`PATCH` are blocked unless you
@@ -122,6 +128,11 @@ secret-looking values before they are written to SQLite.
 - **Retry policy is bounded.** Only GET, HEAD, and OPTIONS requests retry, with
   each attempt charged against the shared request budget. Other methods are not
   retried automatically, avoiding duplicate state changes.
-- **Plugin code is trusted.** Check modules that export `TOOL_PLUGIN` are
-  imported into the agent process. Add only code you trust; plugin loading is
-  not a Python sandbox. See [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md).
+- **External plugins run isolated, but are not fully sandboxed.** A SHA-256 pin
+  must match before any `TOOL_PLUGIN` module is loaded. External modules then run
+  in a subprocess with a scrubbed environment and their HTTP routed through the
+  parent scope guard (`plugins.isolate_subprocess`, default on), so a plugin
+  cannot read parent secrets or reach out-of-scope hosts — but native code can
+  still consume local resources or touch the filesystem. Add only code you trust,
+  and run untrusted plugins in a container/VM. Built-in checks run in-process by
+  design. See [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md).

@@ -134,6 +134,8 @@ def cmd_run(args) -> int:
         cfg.state_path = os.path.join(args.evidence_dir, "state.db")
     if args.max_steps: cfg.limits.max_steps = args.max_steps
     if args.yes: cfg.autonomy.auto_approve = True
+    if getattr(args, "read_only", False): cfg.autonomy.read_only = True
+    if getattr(args, "dry_run", False): cfg.autonomy.dry_run = True
 
     profile = {}
     profile_path = args.profile or ("profile.json" if os.path.exists("profile.json") else None)
@@ -167,10 +169,20 @@ def cmd_run(args) -> int:
     _message("Start", start_url)
     _message("Brain", f"{cfg.llm.provider} / {cfg.llm.model}")
     if cfg.llm.provider in ("claude", "openai"):
-        _message("Privacy", "target response data is sent to this cloud provider", style="yellow")
+        _message(
+            "Privacy",
+            "target URLs, surface, and observations may be sent to this cloud provider "
+            "(redaction/pseudonymization reduces exposure but is not complete anonymization; "
+            "use --provider ollama to keep all data local)",
+            style="yellow",
+        )
     _message("Goal", cfg.goal)
+    if cfg.autonomy.dry_run:
+        _message("Mode", "dry-run enabled (active/state-changing tools will be planned only, not executed)", style="yellow")
+    if cfg.autonomy.read_only or scope.read_only:
+        _message("Mode", "read-only mode active (only GET/HEAD/OPTIONS and read-only tools allowed)", style="green")
     if cfg.autonomy.auto_approve:
-        _message("Approvals", "automatic approval is enabled by config", style="yellow")
+        _message("Approvals", "automatic approval (--yes) is enabled: state-changing POST checks may execute without prompts", style="yellow")
     else:
         _message("Approvals", "sensitive actions will ask before running")
     print()
@@ -232,12 +244,15 @@ def cmd_scope(args) -> int:
     guard = load_scope(args.scope)
     _section(f"Scope for {guard.program}")
     print(f"Allowed hosts:       {', '.join(guard.in_scope)}")
+    if getattr(guard, "browser_allowed_assets", None):
+        print(f"Browser assets (RO): {', '.join(guard.browser_allowed_assets)}")
     print(f"Blocked hosts:       {', '.join(guard.out_scope) or '(none configured)'}")
     out_paths = getattr(guard, "out_paths", [])
     print(f"Blocked paths:       {', '.join(out_paths) or '(none configured)'}")
     print(f"Rate limit:          {guard.max_rps:g} requests/second")
     max_requests = getattr(guard, "max_requests", 0)
     print(f"Request budget:      {max_requests if max_requests else 'unlimited'}")
+    print(f"Read-only mode:      {'enabled' if getattr(guard, 'read_only', False) else 'disabled (GET/POST allowed)'}")
     print(f"Destructive verbs:   {'allowed by config' if guard.destructive_allowed else 'blocked by default'}")
     print(f"Private IP targets:  {'explicitly allowed' if guard.allow_private_addresses else 'blocked'}")
     samples = [(args.test or "", "GET")] if args.test else [
@@ -653,11 +668,12 @@ def cmd_selftest(args) -> int:
         "features": "run_features_selftest.py",
         "advanced": "run_advanced_selftest.py",
         "security": "run_security_selftest.py",
+        "reliability": "run_reliability_selftest.py",
         "browser": "run_browser_integration.py",
     }
     # `all` runs the offline suites; `browser` needs a real Playwright+Chromium and
     # is run explicitly (or skips gracefully if the browser isn't installed).
-    offline = ["agent", "features", "advanced", "security"]
+    offline = ["agent", "features", "advanced", "security", "reliability"]
     which = offline if args.suite == "all" else [args.suite]
     sdir = _selftest_dir()
     rc = 0
@@ -758,7 +774,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--evidence-dir", dest="evidence_dir", help="where reports and captured evidence are saved")
     r.add_argument("--max-steps", dest="max_steps", type=_positive_int, help="maximum agent steps")
     r.add_argument("--yes", action="store_true",
-                   help="skip all sensitive-action prompts; use only when you intend full autonomy")
+                   help="skip all sensitive-action prompts (including state-changing POST checks); use only when you intend full autonomy")
+    r.add_argument("--read-only", dest="read_only", action="store_true",
+                   help="restrict HTTP to GET/HEAD/OPTIONS and block state-changing/auth/destructive tools")
+    r.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="plan and scope-check actions without executing state-changing or active checks")
     tui = r.add_mutually_exclusive_group()
     tui.add_argument("--tui", dest="tui", action="store_true",
                      help="show the live terminal dashboard (default)")
@@ -822,8 +842,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sel = sub.add_parser("selftest", help="run offline checks or the optional Playwright browser test")
     sel.add_argument("suite", nargs="?", default="all",
-                     choices=["all", "agent", "features", "advanced", "security", "browser"],
-                     help="suite: all (offline), agent, features, advanced, security, or browser")
+                     choices=["all", "agent", "features", "advanced", "security", "reliability", "browser"],
+                     help="suite: all (offline), agent, features, advanced, security, reliability, or browser")
     sel.set_defaults(func=cmd_selftest)
 
     v = sub.add_parser("version", help="show version + environment")

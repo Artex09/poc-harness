@@ -32,7 +32,7 @@ import requests
 import yaml
 from lxml import html as lxml_html
 
-REDACT_HEADERS = {"cookie", "authorization", "x-api-key", "x-auth-token", "set-cookie"}
+REDACT_HEADERS = {"cookie", "authorization", "x-api-key", "x-auth-token", "set-cookie", "proxy-authorization"}
 
 # Keys whose VALUES are secrets — scrubbed from logged bodies/URLs when enabled.
 _SECRET_KEY = (r"pass(?:word|wd)?|pwd|token|secret|api[_-]?key|access[_-]?token|"
@@ -42,25 +42,39 @@ _KV_QUERY = re.compile(rf"(?i)\b({_SECRET_KEY})=([^&\s\"']+)")
 _KV_JSON = re.compile(rf"(?i)(\"(?:{_SECRET_KEY})\"\s*:\s*)\"[^\"]*\"")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
+_BASIC_AUTH = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}")
+_PROVIDER_TOKEN = re.compile(
+    r"\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"sk-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"
+)
+_PEM_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
+_EMAIL_ADDR = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _IP_LITERAL = re.compile(
     r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|"
     r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
 
 
 def scrub_secrets(text: str) -> str:
-    """Replace secret-looking values (passwords, tokens, JWTs) with <redacted>,
+    """Replace secret-looking values (passwords, tokens, JWTs, API keys) with <redacted>,
     leaving the rest of the body/URL intact so the evidence is still useful."""
     if not text:
         return text
+    text = _PEM_KEY.sub("<redacted-private-key>", text)
     text = _KV_QUERY.sub(r"\1=<redacted>", text)
     text = _KV_JSON.sub(r'\1"<redacted>"', text)
     text = _JWT.sub("<redacted-jwt>", text)
     text = _BEARER.sub("Bearer <redacted>", text)
+    text = _BASIC_AUTH.sub("Basic <redacted>", text)
+    text = _PROVIDER_TOKEN.sub("<redacted-token>", text)
     return text
 
 
-def redact_cloud_prompt(text: str) -> str:
-    """Locally scrub credentials and non-public IP literals before cloud LLM calls."""
+def redact_cloud_prompt(text: str, *, redact_pii: bool = False) -> str:
+    """Locally scrub credentials and non-public IP literals before cloud LLM calls.
+
+    This reduces sensitive disclosure, but is not complete anonymization: public
+    target semantics or business context may still identify the system.
+    """
     value = scrub_secrets(text or "")
 
     def redact_ip(match):
@@ -77,6 +91,8 @@ def redact_cloud_prompt(text: str) -> str:
     value = re.sub(r"(?i)(?<![\w.-])localhost(?![\w.-])", "<local-host>", value)
     value = re.sub(r"(?i)(?<![\w.-])([a-z0-9-]+\.(?:local|internal|lan))(?![\w.-])",
                    "<local-host>", value)
+    if redact_pii:
+        value = _EMAIL_ADDR.sub("<redacted-email>", value)
     return value
 
 
@@ -147,6 +163,10 @@ class ScopeGuard:
         self.program = cfg.get("program", "UNKNOWN PROGRAM")
         self.in_scope = [_scope_pattern(h) for h in (cfg.get("in_scope_hosts") or [])]
         self.out_scope = [_scope_pattern(h) for h in (cfg.get("out_of_scope_hosts") or [])]
+        # Passive read-only browser subresource/SSO allowlist; never authorizes active checks.
+        self.browser_allowed_assets = [
+            _scope_pattern(h) for h in (cfg.get("browser_allowed_assets") or [])
+        ]
         self.out_paths = list(cfg.get("out_of_scope_paths") or [])   # fnmatch on URL path
         # Headers applied to EVERY request from every session on this target.
         # Programs often mandate a researcher-ID header (e.g. HackerOne's
@@ -154,6 +174,7 @@ class ScopeGuard:
         self.request_headers = dict(cfg.get("request_headers") or {})
         rules = cfg.get("rules") or {}
         self.max_rps = float(rules.get("max_requests_per_second", 2))
+        self.read_only = bool(rules.get("read_only", False))
         self.destructive_allowed = bool(rules.get("destructive_allowed", False))
         # Private destinations are denied unless the program scope explicitly
         # describes an operator-owned local/private test environment.
@@ -244,23 +265,28 @@ class ScopeGuard:
         # result and silently continue with a public address.
         return [self._validate_address(item) for item in candidates]
 
-    def resolve_url(self, url: str, method: str = "GET", enforce_method: bool = True) -> list[str]:
+    def resolve_url(self, url: str, method: str = "GET", enforce_method: bool = True,
+                    allow_browser_assets: bool = False) -> list[str]:
         """Scope-check and resolve a URL immediately before network dispatch."""
-        self.check(url, method, enforce_method=enforce_method)
+        self.check(url, method, enforce_method=enforce_method,
+                   allow_browser_assets=allow_browser_assets)
         _, host, _, port = self._parse_url(url)
         return self.resolve_host(host, port)
 
-    def check(self, url: str, method: str, enforce_method: bool = True) -> None:
+    def check(self, url: str, method: str, enforce_method: bool = True,
+              allow_browser_assets: bool = False) -> None:
         """Gate a URL against scope: host, host:port, and out-of-scope paths.
 
         enforce_method=True also blocks destructive verbs (DELETE/PUT/PATCH)
-        unless deliberately enabled. Pass enforce_method=False when scope-gating
-        traffic the app itself issues (browser subresources/XHR/redirects): there
-        the question is only "is this host/path in scope", and aborting the app's
-        own non-GET request would just break the page mid-load.
+        unless deliberately enabled, and blocks non-read-only verbs when
+        rules.read_only is true. Pass enforce_method=False when scope-gating
+        traffic the app itself issues (browser subresources/XHR/redirects).
+        allow_browser_assets=True additionally permits GET/HEAD requests to hosts
+        listed in browser_allowed_assets (only for browser page rendering/SSO).
         """
         parsed, host, hostport, _ = self._parse_url(url)
         path = parsed.path or "/"
+        upper_method = method.upper()
 
         if self._host_match(host, hostport, self.out_scope):
             raise ScopeViolation(f"BLOCKED: {hostport} is OUT-OF-SCOPE for {self.program}.")
@@ -268,7 +294,14 @@ class ScopeGuard:
             if fnmatch.fnmatch(path, pat):
                 raise ScopeViolation(
                     f"BLOCKED: path {path!r} matches out-of-scope pattern '{pat}'.")
-        if not self._host_match(host, hostport, self.in_scope):
+        in_target_scope = self._host_match(host, hostport, self.in_scope)
+        in_browser_assets = (
+            allow_browser_assets
+            and not enforce_method
+            and upper_method in ("GET", "HEAD")
+            and self._host_match(host, hostport, self.browser_allowed_assets)
+        )
+        if not in_target_scope and not in_browser_assets:
             raise ScopeViolation(
                 f"BLOCKED: {hostport} is not in scope for {self.program}. "
                 f"Add it to scope.yaml only if the program authorizes it.")
@@ -278,7 +311,11 @@ class ScopeGuard:
             literal = None
         if literal is not None:
             self._validate_address(literal.compressed)
-        if enforce_method and method.upper() in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
+        if enforce_method and self.read_only and upper_method not in ("GET", "HEAD", "OPTIONS"):
+            raise ScopeViolation(
+                f"BLOCKED: {upper_method} is not permitted in read_only mode "
+                f"(only GET/HEAD/OPTIONS are allowed).")
+        if enforce_method and upper_method in ("DELETE", "PUT", "PATCH") and not self.destructive_allowed:
             raise ScopeViolation(
                 f"BLOCKED: {method} is destructive and destructive_allowed is false. "
                 f"Prove the bug read-only, or enable it deliberately in scope.yaml.")
@@ -460,10 +497,13 @@ def write_evidence(evidence_dir: str, entry: dict) -> None:
 class GuardedSession:
     """A requests.Session that cannot leave scope and records everything it does."""
 
-    def __init__(self, guard: ScopeGuard, evidence_dir: str, label: str = "session"):
+    def __init__(self, guard: ScopeGuard, evidence_dir: str, label: str = "session",
+                 enforce_method: bool = True, allow_browser_assets: bool = False):
         self.guard = guard
         self.evidence_dir = evidence_dir
         self.label = label
+        self._enforce_method = bool(enforce_method)
+        self._allow_browser_assets = bool(allow_browser_assets)
         self.s = requests.Session()
         # Do not inherit HTTP_PROXY/HTTPS_PROXY or .netrc credentials; target traffic
         # must use the validated direct socket path below.
@@ -491,7 +531,11 @@ class GuardedSession:
         retry_statuses = set(getattr(self.guard, "retry_status_codes", {429, 502, 503, 504}))
 
         for attempt in range(attempts + 1):
-            self.guard.resolve_url(url, method)  # scope + DNS gate before every attempt
+            self.guard.resolve_url(
+                url, method,
+                enforce_method=self._enforce_method,
+                allow_browser_assets=self._allow_browser_assets,
+            )  # scope + DNS gate before every attempt
             self.guard.gate()                  # retries consume the shared budget
             resp = None
             try:

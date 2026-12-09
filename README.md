@@ -77,10 +77,11 @@ Real talk, so you can make an informed call before pointing this at a program:
   aborts anything out of scope (the number dropped is returned as `blocked_requests`). Trade-off:
   a page that genuinely needs a third-party host (a CDN, an SSO origin) will have those requests
   blocked until you add that host to `scope.yaml`.
-- **Email verification isn't automated.** Account creation registers and logs in, but it does not
-  click a confirmation link. `Mailbox.wait_for_link` (mail.tm) exists but is not wired into the
-  default flow, and the offline `MockEmailProvider` is the default — so a target that requires a
-  verified email needs the link handled manually. See [`SECURITY.md`](SECURITY.md).
+- **Email verification is partly automated.** For a local test inbox, set a `verify_spec` and
+  `email_provider: local` (Mailpit/MailHog-style HTTP via `LocalHttpInboxProvider`) and the flow
+  polls for the link/code and confirms it through the scope guard. The offline `MockEmailProvider`
+  remains the default and cannot receive mail; CAPTCHA/MFA are detected and surfaced as a
+  `manual-action-required` state rather than bypassed. See [`SECURITY.md`](SECURITY.md).
 
 ## What it does
 - **Maps** a target's attack surface (pages, forms, parameters) — scope-bound crawler.
@@ -95,6 +96,7 @@ python selftest/run_agent_selftest.py          # scripted brain drives the real 
 python selftest/run_agent_selftest.py --tui    # ...with the live dashboard
 python selftest/run_features_selftest.py       # diffing / semantic-IDOR / OAST / browser handoff
 python selftest/run_advanced_selftest.py       # self-healing / attack-chains / race / deser / stealth
+python selftest/run_reliability_selftest.py    # recovery / prerequisites / risk-gating / sessions / plugin isolation
 python selftest/run_benchmarks.py              # loopback CSRF/JWT/SQLi checks + versioned JSON artifact
 python selftest/compare_benchmarks.py --help   # strict same-suite/same-case comparison
 ```
@@ -154,7 +156,7 @@ poch scope      validate and show what a scope.yaml allows / blocks
 poch state      inspect an evidence/state.db (counts, findings, identities)
 poch oast       start a standalone out-of-band callback listener
 poch clean      delete an evidence directory (captured traffic, state, report)
-poch selftest   run offline checks (agent | features | advanced | security) or browser integration
+poch selftest   run offline checks (agent | features | advanced | security | reliability) or browser integration
 poch mcp-verify verify all configured MCP tool schema pins
 poch plugin-verify show hashes for external check modules
 poch version    show version + environment
@@ -174,14 +176,16 @@ bare `poch` isn't on PATH — or `python poch.py <command>`.
 | **Out-of-Band (OAST) listener** (`oast/`) | Catches blind SSRF/XSS via a local callback canary. Honest about reachability: set `public_base` to a tunnel for external targets. |
 | **Live TUI dashboard** (`agent/dashboard.py`) | The `Plan → ScopeCheck → Act → Verdict` loop, live, powered by `rich`. |
 | **Local-first brain** | Runs on your own Ollama for free; swap to Claude/OpenAI with one flag. |
-| **Check plugins** (`checks/`, `docs/PLUGIN_API.md`) | External modules require reviewed SHA-256 pins before import (`poch plugin-verify`); pins do not sandbox Python code. |
+| **Deterministic reliability layer** (`agent/tools.py`, `agent/recovery.py`) | A prerequisite gate validates every tool's runtime preconditions and argument shape before it runs; a failure classifier + bounded recovery controller detect retry loops, suggest fixes, and attempt a safe re-auth. The LLM proposes; deterministic code enforces. |
+| **Operation risk gating** (`agent/governance.py`) | Every action is tiered `read_only` / `auth` / `state_changing` / `destructive`, with per-tier approval prompts and impact notes. `autonomy.read_only` blocks mutating tools; `autonomy.dry_run` plans and scope-checks without executing them. |
+| **Check plugins** (`checks/`, `docs/PLUGIN_API.md`) | External modules require reviewed SHA-256 pins before import (`poch plugin-verify`), then run in an **isolated subprocess** with a scrubbed environment and scope-guarded HTTP (`plugins.isolate_subprocess`) — process isolation, not full OS sandboxing. |
 | **CSRF, JWT, and SQLi checks** (`checks/csrf.py`, `checks/jwt.py`, `checks/sqli.py`) | Bounded probes use the scope-guarded session. State-changing CSRF and token-forgery checks require approval by default; SQLi uses GET and confirms only recognizable database errors. |
 | **Response and network resilience** (`harness.py`) | Agent observations reduce HTML to bounded visible content; safe HTTP methods use bounded exponential retries that count against the request budget. |
 | **SQLite state integrity** (`agent/state.py`) | WAL, a busy timeout, serialized transactions, and per-tool transaction scopes support consistent state writes. |
 | **Role-based agents** (`agent/multi_agent.py`) | A Planner assigns workstreams, independent Checkers propose actions, and a Verifier reviews positive results. The central Orchestrator still owns approvals and execution. |
 | **Bounded agent context** (`agent/context.py`) | Keeps compact recent observations and confirmed findings, with older actions summarized by tool; surface summaries are length-capped and secret-scrubbed. |
 | **MCP tool bridge** (`agent/mcp_bridge.py`) | Optional MCP stdio/Streamable HTTP clients; explicit tool allowlists, required in-scope target arguments, approval prompts, and bounded scrubbed output. See [`docs/MCP_BRIDGE.md`](docs/MCP_BRIDGE.md). |
-| **Comparable benchmark artifacts** (`selftest/benchmark_io.py`) | Versioned per-case reports, a same-suite comparator, CSV import for external agents, and a manifest path for prepared external suites. See [`docs/BENCHMARK_COMPARISON.md`](docs/BENCHMARK_COMPARISON.md). |
+| **Comparable benchmark artifacts** (`selftest/benchmark_io.py`) | Versioned per-case reports, a same-suite comparator, CSV import for external agents, and a manifest path for prepared external suites. A generalized suite runner (`selftest/run_suite_benchmark.py`) drives the agent per-case with finding / AgentSecBench / XBOW adapters and records recovery/tool-call/token metrics. See [`docs/BENCHMARK_COMPARISON.md`](docs/BENCHMARK_COMPARISON.md). |
 
 ### From scanner to operator (Phase 3)
 | Capability | What it buys you |

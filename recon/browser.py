@@ -21,9 +21,12 @@ browser_login() needs it. Install once:
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 from urllib.parse import urljoin, urlparse
 
-from harness import ScopeViolation
+from harness import GuardedSession, ScopeViolation
 
 
 def _json_js(obj) -> str:
@@ -35,15 +38,16 @@ def scope_allows_request(guard, url: str, method: str = "GET") -> tuple[bool, st
     """Decide whether a browser-issued request (document, subresource, XHR/fetch,
     or a redirect target) is in scope. Returns (allowed, reason).
 
-    Host/host:port/path scope is enforced; the destructive-verb block is *not*
-    applied here (enforce_method=False) because these are the application's own
-    requests — aborting its POST/PUT mid-login would break the page, and our own
-    attack requests are gated separately through GuardedSession. Factored out as a
+    Host/host:port/path scope and passive browser_allowed_assets (GET/HEAD only)
+    are enforced; the destructive-verb block is *not* applied here
+    (enforce_method=False) because these are the application's own requests —
+    aborting its POST/PUT mid-login would break the page, and our own attack
+    requests are gated separately through GuardedSession. Factored out as a
     pure function so it is unit-testable without launching a real browser."""
     if guard is None:
         return True, ""
     try:
-        guard.check(url, method, enforce_method=False)
+        guard.check(url, method, enforce_method=False, allow_browser_assets=True)
         return True, ""
     except ScopeViolation as e:
         return False, str(e)
@@ -107,9 +111,12 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                   wait_networkidle: bool = True,
                   inject_cookies: list[dict] | None = None,
                   inject_local_storage: dict | None = None,
-                  guard=None) -> dict:
-    """If `guard` (a ScopeGuard) is passed, every navigation URL is scope-checked
-    before the browser visits it — so the browser can't be steered off-target."""
+                  guard=None,
+                  evidence_dir: str | None = None,
+                  stub_blocked_assets: bool = False) -> dict:
+    """If `guard` (a ScopeGuard) is passed, every navigation and subresource
+    request is routed through a pinned GuardedSession — eliminating Chromium's
+    unpinned DNS resolution and enforcing host/path/IP/budget limits."""
     """
     Run a small action script in a real browser and return the auth state.
 
@@ -141,92 +148,154 @@ def browser_login(start_url: str, actions: list[dict], headless: bool = True,
                 raise
     result = {"origin": "", "cookies": [], "local_storage": {}}
     blocked: list[str] = []
-    with sync_playwright() as p:
-        # Target requests must not inherit a system/browser proxy. Downloads are
-        # disabled so an untrusted page cannot persist large files to user paths.
-        browser = p.chromium.launch(headless=headless, args=["--no-proxy-server"])
-        ctx = browser.new_context(accept_downloads=False)
-        if stealth:
-            _apply_stealth(ctx)
-        if guard is not None:
-            # Scope-gate EVERY request the browser makes — documents, subresources,
-            # XHR/fetch — AND every redirect hop. Playwright follows the redirects of
-            # a continue_()'d request internally WITHOUT re-firing the route handler,
-            # so a continued in-scope request that 3xx-redirects off-host would reach
-            # that host ungated. To close that hole we fetch each in-scope request
-            # ourselves with redirects disabled, gate the Location, and only then
-            # fulfill — so an out-of-scope redirect target is aborted before the
-            # browser ever connects to it. Fulfilling preserves Set-Cookie, so the
-            # login handoff still captures the session.
-            def _route(route):
-                req = route.request
-                url = req.url
-                if urlparse(url).scheme not in ("http", "https"):
-                    route.continue_(); return            # data:/blob:/about: — not network
-                if not scope_allows_request(guard, url, req.method)[0]:
-                    blocked.append(f"{req.method} {url}")
-                    route.abort(); return
-                try:
-                    guard.resolve_url(url, req.method, enforce_method=False)
-                except ScopeViolation:
-                    blocked.append(f"DNS {req.method} {url}")
-                    route.abort(); return
-                try:
-                    guard.gate()                          # shared per-target rate limit + request budget
-                except ScopeViolation:
-                    blocked.append(f"BUDGET {req.method} {url}")
-                    route.abort(); return
-                try:
-                    resp = route.fetch(max_redirects=0)   # one hop; never auto-follow off-host
-                except Exception:
-                    # Fail CLOSED: do NOT fall back to continue_() — that would restore
-                    # Playwright's ungated internal redirect-following on this error path.
-                    blocked.append(f"ERROR {req.method} {url}")
-                    route.abort(); return
-                if 300 <= resp.status < 400:
-                    target = urljoin(url, resp.headers.get("location", ""))
-                    if target:
+    temp_ev = None
+    browser_sess = None
+    if guard is not None:
+        ev_dir = evidence_dir
+        if not ev_dir:
+            temp_ev = tempfile.mkdtemp(prefix="poc-browser-")
+            ev_dir = temp_ev
+        browser_sess = GuardedSession(
+            guard, ev_dir, label="browser",
+            enforce_method=False, allow_browser_assets=True,
+        )
+    try:
+        with sync_playwright() as p:
+            # Target requests must not inherit a system/browser proxy. Downloads are
+            # disabled so an untrusted page cannot persist large files to user paths.
+            # When guard is active, disable Chromium's own DNS resolution because
+            # all HTTP/HTTPS traffic is dispatched through GuardedSession's pinned sockets.
+            launch_args = ["--no-proxy-server", "--disable-background-networking"]
+            if guard is not None:
+                launch_args.append("--host-resolver-rules=MAP * ~NOTFOUND")
+            browser = p.chromium.launch(headless=headless, args=launch_args)
+            ctx = browser.new_context(accept_downloads=False)
+            if stealth:
+                _apply_stealth(ctx)
+            if guard is not None and browser_sess is not None:
+                _skip_req_hdrs = {"host", "content-length", "connection", "accept-encoding"}
+                _skip_resp_hdrs = {"transfer-encoding", "content-encoding", "content-length", "connection"}
+
+                def _route(route):
+                    req = route.request
+                    url = req.url
+                    if urlparse(url).scheme not in ("http", "https"):
+                        route.continue_(); return            # data:/blob:/about: — not network
+                    if not scope_allows_request(guard, url, req.method)[0]:
+                        if (stub_blocked_assets
+                                and req.method.upper() == "GET"
+                                and req.resource_type in ("stylesheet", "image", "font", "media")):
+                            ctype = "text/css" if req.resource_type == "stylesheet" else "text/plain"
+                            blocked.append(f"STUBBED {req.method} {url}")
+                            route.fulfill(status=200, content_type=ctype, body=b"")
+                            return
+                        blocked.append(f"{req.method} {url}")
+                        route.abort(); return
+                    fwd_headers = {
+                        k: v for k, v in (req.headers or {}).items()
+                        if k.lower() not in _skip_req_hdrs
+                    }
+                    if "cookie" not in {k.lower() for k in fwd_headers}:
                         try:
-                            guard.resolve_url(target, "GET", enforce_method=False)
-                        except ScopeViolation:
-                            blocked.append(f"REDIRECT {target}")
-                            route.abort(); return
-                route.fulfill(response=resp)
-            ctx.route("**/*", _route)
-        if inject_cookies:
-            ctx.add_cookies(inject_cookies)
-        page = ctx.new_page()
-        if inject_local_storage:
-            origin = start_url
-            page.add_init_script(
-                "(() => { const d=%s; for (const k in d) localStorage.setItem(k, d[k]); })()"
-                % _json_js(inject_local_storage))
-        _nav(page, start_url)
-        for act in actions:
-            (k, v), = act.items()
-            if k == "goto":
-                _nav(page, v)
-            elif k == "fill":
-                page.fill(v[0], v[1])
-            elif k == "click":
-                page.click(v)
-            elif k == "wait_for":
-                page.wait_for_selector(v, timeout=15000)
-            elif k == "wait_networkidle":
-                page.wait_for_load_state("networkidle")
-            elif k == "wait_ms":
-                page.wait_for_timeout(int(v))
-        page.wait_for_timeout(settle_ms)
-        result["origin"] = urlparse(page.url).scheme + "://" + urlparse(page.url).netloc
-        result["cookies"] = ctx.cookies()
-        try:
-            result["local_storage"] = page.evaluate(
-                "() => Object.fromEntries(Object.entries(window.localStorage))")
-        except Exception:
-            result["local_storage"] = {}
-        browser.close()
+                            req_host = (urlparse(url).hostname or "").lower()
+                            pairs = [
+                                f"{c['name']}={c['value']}"
+                                for c in ctx.cookies()
+                                if req_host.endswith(str(c.get("domain", "")).lstrip(".").lower())
+                            ]
+                            if pairs:
+                                fwd_headers["Cookie"] = "; ".join(pairs)
+                        except Exception:
+                            pass
+                    body_bytes = None
+                    try:
+                        body_bytes = req.post_data_buffer
+                    except Exception:
+                        raw_post = req.post_data
+                        if raw_post is not None:
+                            body_bytes = raw_post.encode("utf-8", "replace")
+                    try:
+                        resp = browser_sess.request(
+                            req.method, url, headers=fwd_headers, data=body_bytes
+                        )
+                    except ScopeViolation as exc:
+                        msg = str(exc).lower()
+                        if "budget" in msg:
+                            blocked.append(f"BUDGET {req.method} {url}")
+                        elif "resolve" in msg or "private" in msg or "non-routable" in msg:
+                            blocked.append(f"DNS {req.method} {url}")
+                        else:
+                            blocked.append(f"{req.method} {url}")
+                        route.abort(); return
+                    except Exception:
+                        blocked.append(f"ERROR {req.method} {url}")
+                        route.abort(); return
+                    if 300 <= resp.status_code < 400:
+                        target = urljoin(url, resp.headers.get("location", ""))
+                        if target:
+                            try:
+                                guard.resolve_url(
+                                    target, "GET", enforce_method=False,
+                                    allow_browser_assets=True,
+                                )
+                            except ScopeViolation:
+                                blocked.append(f"REDIRECT {target}")
+                                route.abort(); return
+                    resp_headers = {
+                        k: v for k, v in resp.headers.items()
+                        if k.lower() not in _skip_resp_hdrs
+                    }
+                    route.fulfill(
+                        status=resp.status_code,
+                        headers=resp_headers,
+                        body=resp.content,
+                    )
+                ctx.route("**/*", _route)
+            if inject_cookies:
+                ctx.add_cookies(inject_cookies)
+            page = ctx.new_page()
+            if inject_local_storage:
+                page.add_init_script(
+                    "(() => { const d=%s; for (const k in d) localStorage.setItem(k, d[k]); })()"
+                    % _json_js(inject_local_storage))
+            _nav(page, start_url)
+            for act in actions:
+                (k, v), = act.items()
+                if k == "goto":
+                    _nav(page, v)
+                elif k == "fill":
+                    page.fill(v[0], v[1])
+                elif k == "click":
+                    page.click(v)
+                elif k == "wait_for":
+                    page.wait_for_selector(v, timeout=15000)
+                elif k == "wait_networkidle":
+                    page.wait_for_load_state("networkidle")
+                elif k == "wait_ms":
+                    page.wait_for_timeout(int(v))
+            page.wait_for_timeout(settle_ms)
+            result["origin"] = urlparse(page.url).scheme + "://" + urlparse(page.url).netloc
+            result["cookies"] = ctx.cookies()
+            try:
+                result["local_storage"] = page.evaluate(
+                    "() => Object.fromEntries(Object.entries(window.localStorage))")
+            except Exception:
+                result["local_storage"] = {}
+            browser.close()
+    finally:
+        if browser_sess is not None:
+            browser_sess.s.close()
+        if temp_ev:
+            shutil.rmtree(temp_ev, ignore_errors=True)
     result["blocked_requests"] = len(blocked)
     result["blocked_sample"] = blocked[:10]
+    blocked_hosts = sorted({
+        urlparse(item.split()[-1]).netloc
+        for item in blocked
+        if "://" in item.split()[-1] and urlparse(item.split()[-1]).netloc
+    })
+    if blocked_hosts:
+        result["blocked_hosts"] = blocked_hosts[:10]
     return result
 
 

@@ -31,6 +31,10 @@ def main(argv=None):
     ap.add_argument("--evidence-dir", help="where evidence/report/state go")
     ap.add_argument("--max-steps", type=int, help="hard cap on agent iterations")
     ap.add_argument("--yes", action="store_true", help="auto-approve sensitive actions (full-auto)")
+    ap.add_argument("--read-only", dest="read_only", action="store_true",
+                    help="restrict HTTP to GET/HEAD/OPTIONS and block mutating tools")
+    ap.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="plan and scope-check without executing active/state-changing tools")
     ap.add_argument("--tui", action="store_true", help="live rich dashboard of the agent loop")
     ap.add_argument("--profile", help="target profile JSON (register/login specs, start_url)")
     args = ap.parse_args(argv)
@@ -45,6 +49,8 @@ def main(argv=None):
     if args.evidence_dir: cfg.evidence_dir = args.evidence_dir; cfg.state_path = args.evidence_dir + "/state.db"
     if args.max_steps:    cfg.limits.max_steps = args.max_steps
     if args.yes:          cfg.autonomy.auto_approve = True
+    if args.read_only:    cfg.autonomy.read_only = True
+    if args.dry_run:      cfg.autonomy.dry_run = True
 
     profile = {}
     if args.profile:

@@ -22,6 +22,11 @@ def _metrics(rows: list[dict]) -> dict:
     recall = tp / (tp + fn) if tp + fn else None
     times = [float(row["duration_seconds"]) for row in scored
              if row.get("duration_seconds") is not None]
+    tool_calls = sum(int(row.get("tool_calls") or 0) for row in rows)
+    requests_made = sum(int(row.get("requests_made") or 0) for row in rows)
+    rec_attempts = sum(int(row.get("recovery_attempts") or 0) for row in rows)
+    rec_successes = sum(int(row.get("recovery_successes") or 0) for row in rows)
+    tokens_total = sum(int(row.get("tokens_total") or 0) for row in rows)
     return {
         "cases_total": len(rows), "cases_scored": len(scored),
         "cases_failed": len(rows) - len(scored),
@@ -29,6 +34,7 @@ def _metrics(rows: list[dict]) -> dict:
         "true_positives": tp, "true_negatives": tn,
         "false_positives": fp, "false_negatives": fn,
         "accuracy": round((tp + tn) / len(scored), 4) if scored else None,
+        "detection_rate": round(tp / positives, 4) if positives else None,
         "precision": round(precision, 4) if precision is not None else None,
         "recall": round(recall, 4) if recall is not None else None,
         "f1": round(2 * precision * recall / (precision + recall), 4)
@@ -36,6 +42,12 @@ def _metrics(rows: list[dict]) -> dict:
         "specificity": round(tn / negatives, 4) if negatives else None,
         "mean_execution_seconds": round(statistics.fmean(times), 6) if times else None,
         "median_execution_seconds": round(statistics.median(times), 6) if times else None,
+        "total_tool_calls": tool_calls,
+        "total_requests": requests_made,
+        "recovery_attempts": rec_attempts,
+        "recovery_successes": rec_successes,
+        "recovery_success_rate": round(rec_successes / rec_attempts, 4) if rec_attempts else None,
+        "total_tokens": tokens_total,
     }
 
 
@@ -69,7 +81,8 @@ def make_report(suite: dict, agent: dict, cases: list[dict], run: dict | None = 
             "duration_seconds": duration,
             "status": status,
         }
-        for key in ("target", "finding", "notes"):
+        for key in ("target", "finding", "notes", "tool_calls", "requests_made",
+                    "recovery_attempts", "recovery_successes", "tokens_total"):
             if key in row:
                 normalized_row[key] = row[key]
         for key in ("check", "case"):

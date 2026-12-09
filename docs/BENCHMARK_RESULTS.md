@@ -139,10 +139,15 @@ produced**. Being precise about why:
   3. importing those rows (`import_benchmark_csv.py` or
      `import_agentsecbench_results.py`) against a manifest built with
      `create_benchmark_manifest.py`, and comparing with `compare_benchmarks.py`.
-- The generalized runner needed to point poc-harness's **own** agent at a locally
-  deployed external target (its built-in agent runner is intentionally restricted
-  to the loopback fixture) is **not yet built**; today an external run uses
-  poc-harness only to score another runner's output.
+- A generalized suite runner that points poc-harness's **own** agent at a locally
+  deployed target now exists — [`selftest/run_suite_benchmark.py`](../selftest/run_suite_benchmark.py),
+  with finding / AgentSecBench / XBOW adapters, per-case isolated scope, and
+  recovery/tool-call/token metrics. It still requires the operator to deploy and
+  authorize the targets, and refuses non-loopback addresses without an explicit
+  `--allow-private` confirmation; it does **not** download datasets or start
+  containers itself.
 
-No external numbers are published here because none have been produced, and a
-fabricated or estimated benchmark would defeat the purpose of publishing one.
+No external numbers are published here because no external suite has actually been
+executed yet — the runner and adapters exist, but a published result requires a real
+deployed-and-authorized run. A fabricated or estimated benchmark would defeat the
+purpose of publishing one.

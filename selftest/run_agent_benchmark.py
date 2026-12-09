@@ -167,6 +167,11 @@ def main(argv=None) -> int:
             "duration_seconds": round(case_durations[case["case_id"]], 6)
             if case["case_id"] in case_durations else None,
             "status": "error" if error else "completed",
+            "tool_calls": int(result.get("tool_calls") or 0),
+            "requests_made": int(result.get("requests_made") or 0),
+            "recovery_attempts": int((result.get("recovery") or {}).get("recovery_attempts") or 0),
+            "recovery_successes": int((result.get("recovery") or {}).get("recovery_successes") or 0),
+            "tokens_total": int((result.get("tokens") or {}).get("total_tokens") or 0),
             "finding": next((v for v in verdicts if isinstance(v, dict)
                              and v.get("confirmed") is True
                              and str(v.get("check", "")).lower() == case["category"].lower()
@@ -179,7 +184,9 @@ def main(argv=None) -> int:
          "provider": cfg.llm.provider, "mode": "orchestrator"},
         rows,
         {"duration_seconds": round(elapsed, 6), "summary": result.get("summary"),
-         "error": error, "reference_report": os.path.abspath(args.reference)},
+         "error": error, "reference_report": os.path.abspath(args.reference),
+         "tool_calls": result.get("tool_calls"), "requests_made": result.get("requests_made"),
+         "recovery": result.get("recovery"), "tokens": result.get("tokens")},
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as stream:

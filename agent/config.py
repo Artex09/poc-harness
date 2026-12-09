@@ -26,6 +26,10 @@ class LLMConfig:
     max_tokens: int = 1024
     num_ctx: int = 32768              # Ollama context window override
     redact_cloud_prompts: bool = True # locally scrub secrets and private IPs before hosted LLM calls
+    pseudonymize_cloud_hosts: bool = True  # replace target hostnames/program in cloud prompts and de-alias locally
+    cloud_send_bodies: bool = True    # set False to omit response body snippets from cloud prompts
+    cloud_redact_emails: bool = True  # scrub email addresses in cloud prompts
+    structured_output: bool = True    # use JSON-schema constrained output where supported
 
 
 @dataclass
@@ -33,6 +37,9 @@ class LimitsConfig:
     max_steps: int = 40               # hard cap on agent iterations
     max_requests: int = 400           # hard cap on total HTTP requests
     wall_clock_seconds: int = 1800    # overall time budget
+    bootstrap_recon: bool = True      # run initial recon_crawl automatically when surface is empty
+    bootstrap_identities: bool = False  # create baseline A/B accounts from profile before step 1 when allowed
+    max_tool_failures: int = 3        # recovery threshold before blocking a failing (tool, target)
 
 
 @dataclass
@@ -41,9 +48,13 @@ class AutonomyConfig:
     require_approval_for: list = field(default_factory=lambda: [
         "create_identity", "check_reflected_xss", "check_blind_oast", "browser_handoff",
         "check_race_condition", "check_deserialization", "run_attack_chain", "http_request",
-        "check_csrf", "check_jwt", "check_sqli",
+        "check_csrf", "check_jwt", "check_sqli", "check_business_logic",
     ])
-    auto_approve: bool = False        # True = never prompt (use for offline tests / full-auto)
+    auto_approve: bool = False        # True = skip prompts unless listed in never_auto_approve
+    auto_approve_tools: list = field(default_factory=list)  # granular tool allowlist (e.g. ["check_sqli"])
+    never_auto_approve: list = field(default_factory=list)  # tools that still require interactive approval
+    read_only: bool = False           # block state-changing / destructive tools and non-GET/HEAD/OPTIONS HTTP
+    dry_run: bool = False             # plan and scope-check without executing active/state-changing tools
 
 
 @dataclass
@@ -81,12 +92,19 @@ class MCPConfig:
     connect_timeout_seconds: int = 15
     call_timeout_seconds: int = 120
     max_output_chars: int = 5000
+    allow_env_inherit: bool = False   # False = pass minimal scrubbed env to stdio MCP servers
 
 
 @dataclass
 class PluginConfig:
     # SHA-256 pins keyed by Python module name in checks/ (without .py).
     sha256: dict[str, str] = field(default_factory=dict)
+    isolate_subprocess: bool = True   # run non-builtin TOOL_PLUGIN modules in an isolated worker process
+
+
+@dataclass
+class BrowserConfig:
+    stub_blocked_assets: bool = False # return empty 200 stubs for blocked third-party CSS/images
 
 
 @dataclass
@@ -121,6 +139,7 @@ class Config:
     multi_agent: MultiAgentConfig = field(default_factory=MultiAgentConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
     plugins: PluginConfig = field(default_factory=PluginConfig)
+    browser: BrowserConfig = field(default_factory=BrowserConfig)
 
     @staticmethod
     def load(path: str | None = None) -> "Config":
@@ -140,7 +159,8 @@ class Config:
                             ("autonomy", cfg.autonomy), ("services", cfg.services),
                             ("oast", cfg.oast), ("evidence", cfg.evidence),
                             ("network", cfg.network), ("multi_agent", cfg.multi_agent),
-                            ("mcp", cfg.mcp), ("plugins", cfg.plugins)):
+                            ("mcp", cfg.mcp), ("plugins", cfg.plugins),
+                            ("browser", cfg.browser)):
             for k, v in (raw.get(section) or {}).items():
                 if hasattr(dc, k):
                     setattr(dc, k, v)

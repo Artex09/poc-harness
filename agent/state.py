@@ -240,6 +240,69 @@ class State:
                 text = text[:max(0, max_chars - len(marker))].rstrip() + marker
             return text
 
+    def surface_affordances(self, session_caps: dict[str, dict] | None = None,
+                            max_items: int = 12) -> list[str]:
+        """Map discovered surface and live session capabilities to eligible checks."""
+        caps = session_caps or {}
+        hints: list[str] = []
+        with self._lock:
+            pages = self.db.execute("SELECT url, status FROM pages ORDER BY rowid").fetchall()
+            eps = self.db.execute(
+                "SELECT method, url, params, kind FROM endpoints ORDER BY id"
+            ).fetchall()
+            confirmed = {
+                (r["check_name"], r["url"])
+                for r in self.db.execute(
+                    "SELECT check_name, url FROM findings WHERE confirmed=1"
+                ).fetchall()
+            }
+
+        if not pages:
+            hints.append("No pages crawled yet -> run recon_crawl first.")
+            return hints
+
+        jwt_labels = [lbl for lbl, info in caps.items() if info.get("has_jwt")]
+        authed_labels = [
+            lbl for lbl, info in caps.items()
+            if info.get("has_cookie") or info.get("has_bearer")
+        ]
+        if jwt_labels:
+            hints.append(f"Sessions with JWT ready for check_jwt: {', '.join(jwt_labels)}.")
+        else:
+            hints.append("No session holds a JWT yet -> do NOT call check_jwt unless a session obtains a JWT.")
+
+        if len(authed_labels) >= 2:
+            hints.append(f"Multiple authenticated sessions available ({', '.join(authed_labels[:4])}) -> eligible for check_idor / check_idor_semantic.")
+        elif authed_labels:
+            hints.append(f"One authenticated session ({authed_labels[0]}) available; create/login a second account for cross-account IDOR checks.")
+
+        for ep in eps:
+            if len(hints) >= max_items:
+                break
+            method = (ep["method"] or "GET").upper()
+            url = str(ep["url"] or "")
+            kind = str(ep["kind"] or "")
+            try:
+                params = json.loads(ep["params"] or "[]")
+            except Exception:
+                params = []
+            if kind in ("form:auth_login", "auth_login"):
+                hints.append(f"Auth login workflow at {method} {url} fields={params}.")
+            elif kind in ("form:auth_register", "auth_register"):
+                hints.append(f"Auth registration workflow at {method} {url} fields={params}.")
+            elif method == "GET" and params:
+                p0 = params[0]
+                if ("sqli", url) not in confirmed or ("reflected_xss", url) not in confirmed:
+                    hints.append(
+                        f"GET endpoint {url} with param '{p0}' -> candidate for check_sqli(url='{url}', param='{p0}') "
+                        f"and check_reflected_xss(url_template='{url}?{p0}={{payload}}')."
+                    )
+            elif method == "POST" and ("csrf", url) not in confirmed and kind != "form:auth_login":
+                hints.append(
+                    f"POST endpoint {url} ({kind}) fields={params} -> candidate for check_csrf."
+                )
+        return hints[:max_items]
+
     def close(self):
         with self._lock:
             self.db.close()

@@ -53,6 +53,19 @@ class Mailbox:
             time.sleep(interval)
         return None
 
+    def wait_for_code(self, pattern: str = r"\b\d{4,8}\b", timeout=90, interval=3) -> str | None:
+        """Poll the inbox until a verification code matching `pattern` arrives."""
+        deadline = time.time() + timeout
+        rx = re.compile(pattern)
+        while time.time() < deadline:
+            for m in self.messages():
+                body = self.provider._body(self.token, m["id"])
+                match = rx.search(body or "")
+                if match:
+                    return match.group(1) if match.groups() else match.group(0)
+            time.sleep(interval)
+        return None
+
 
 class MailTmProvider:
     def __init__(self, base="https://api.mail.tm", session: requests.Session | None = None):
@@ -100,4 +113,57 @@ class MockEmailProvider:
         return []
 
     def _body(self, token, msg_id):
+        return ""
+
+
+class LocalHttpInboxProvider:
+    """Local Mailpit/MailHog-style HTTP inbox provider for self-hosted test apps."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8025",
+                 domain: str = "local.test", session: requests.Session | None = None):
+        self.base = base_url.rstrip("/")
+        self.domain = domain
+        self.s = session or requests.Session()
+        self._mailboxes: dict[str, str] = {}
+
+    def new_mailbox(self) -> Mailbox:
+        address = f"{_rand()}@{self.domain}"
+        password = _rand(16)
+        self._mailboxes[address] = address
+        return Mailbox(self, address, password, address)
+
+    def _messages(self, token):
+        # Supports Mailpit (/api/v1/messages) and MailHog (/api/v2/messages).
+        for path in ("/api/v1/messages", "/api/v2/messages"):
+            try:
+                r = self.s.get(f"{self.base}{path}", timeout=10)
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                items = data.get("messages") or data.get("items") or []
+                matched = []
+                for msg in items:
+                    raw = str(msg)
+                    if not token or token in raw:
+                        msg_id = msg.get("ID") or msg.get("id") or msg.get("Id")
+                        if msg_id:
+                            matched.append({"id": msg_id, "raw": msg})
+                return matched
+            except Exception:
+                continue
+        return []
+
+    def _body(self, token, msg_id):
+        for path in (f"/api/v1/message/{msg_id}", f"/api/v1/messages/{msg_id}", f"/api/v2/messages/{msg_id}"):
+            try:
+                r = self.s.get(f"{self.base}{path}", timeout=10)
+                if r.status_code == 200:
+                    data = r.json()
+                    if "Text" in data or "HTML" in data:
+                        return f"{data.get('Text') or ''} {data.get('HTML') or ''}"
+                    if "Content" in data and isinstance(data["Content"], dict):
+                        return str(data["Content"].get("Body") or "")
+                    return f"{data.get('text') or ''} {data.get('html') or ''}"
+            except Exception:
+                continue
         return ""

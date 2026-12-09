@@ -58,6 +58,21 @@ def _server_tool_policies(server: dict) -> dict[str, dict]:
     return {}
 
 
+_SAFE_STDIO_ENV_KEYS = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP",
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LANG", "LC_ALL", "LC_CTYPE",
+    "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX", "SSL_CERT_FILE", "SSL_CERT_DIR",
+}
+
+
+def _build_stdio_env(configured: dict, allow_inherit: bool) -> dict[str, str] | None:
+    if allow_inherit:
+        return configured or None
+    base = {k: v for k, v in os.environ.items() if k.upper() in _SAFE_STDIO_ENV_KEYS}
+    base.update(configured or {})
+    return base
+
+
 def _resolve_env_refs(values: dict, section: str) -> dict[str, str]:
     if not isinstance(values, dict):
         raise ValueError(f"MCP {section} must be a mapping")
@@ -113,10 +128,12 @@ class MCPToolBridge:
     """Keeps configured MCP clients on a private asyncio loop for sync tools."""
 
     def __init__(self, servers: list[dict], connect_timeout: int = 15,
-                 call_timeout: int = 120, max_output_chars: int = 5000):
+                 call_timeout: int = 120, max_output_chars: int = 5000,
+                 allow_env_inherit: bool = False):
         self.connect_timeout = max(2, min(120, int(connect_timeout)))
         self.call_timeout = max(2, min(900, int(call_timeout)))
         self.max_output_chars = max(500, min(20000, int(max_output_chars)))
+        self.allow_env_inherit = bool(allow_env_inherit)
         self.startup_errors: list[str] = []
         self._servers: list[dict] = []
         self._clients: dict[str, object] = {}
@@ -188,7 +205,9 @@ class MCPToolBridge:
                     if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
                         raise ValueError("stdio args must be a list of strings")
                     env = _resolve_env_refs(server.get("env", {}), "env")
-                    transport = StdioServerParameters(command=command, args=args, env=env or None)
+                    child_env = _build_stdio_env(
+                        env, bool(server.get("allow_env_inherit", self.allow_env_inherit)))
+                    transport = StdioServerParameters(command=command, args=args, env=child_env)
                     client_context = Client(transport)
                 elif transport_kind in {"http", "streamable_http"}:
                     url = server.get("url")

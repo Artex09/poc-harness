@@ -21,6 +21,29 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   artifacts under `results/`: deterministic oracles 6/6 on the loopback fixture;
   the `qwen2.5:7b` autonomous agent 0/3 on the same fixture (zero false positives),
   with a failure analysis identifying the local-model driver as the bottleneck.
+- Autonomous-reliability layer: a deterministic prerequisite gate runs before every
+  tool call, a failure classifier + bounded recovery controller detect loops and
+  attempt a safe re-auth, the surface is mapped to eligible checks as actionable
+  affordances, and an optional recon/identity bootstrap seeds a run. The LLM only
+  proposes; deterministic components enforce prerequisites, permissions, and verdicts.
+- Operation risk tiers (`read_only` / `auth` / `state_changing` / `destructive`) with
+  per-tier approval prompts and impact notes, plus `autonomy.read_only` and
+  `autonomy.dry_run` modes that block or plan-only the mutating tools.
+- External `TOOL_PLUGIN` modules run in an isolated subprocess with a scrubbed
+  environment and HTTP routed back through the parent scope guard
+  (`plugins.isolate_subprocess`); stdio MCP servers receive a scrubbed environment
+  by default (`mcp.allow_env_inherit`).
+- Session lifecycle: `verify_session`, `reauthenticate` from a stored `login_spec`,
+  per-identity session capabilities (JWT/cookie/bearer), and a
+  `LocalHttpInboxProvider` for Mailpit/MailHog-style email-verification workflows.
+- Generalized suite benchmark runner (`selftest/run_suite_benchmark.py`) with
+  finding / AgentSecBench / XBOW adapters, per-case isolated scope and evidence, and
+  tool-call / request / recovery / token metrics. It never deploys datasets or targets
+  non-loopback hosts without explicit `--allow-private` confirmation.
+- `poch selftest reliability` (`selftest/run_reliability_selftest.py`, 58 assertions)
+  covering failure classification, recovery/loop-breaking, the prerequisite gate,
+  risk classification + approval, the session lifecycle, surface affordances, and
+  external-plugin subprocess isolation (env scrubbing + scope enforcement).
 
 ### Changed
 - Built-in HTTP traffic resolves all DNS answers, rejects non-public targets by
@@ -30,6 +53,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   disabled. Cloud LLM prompts locally redact secrets and private IPs by default.
 - `poch init` requires an explicit authorization confirmation; private IP access
   requires an explicit per-scope opt-in.
+- The planner prompt tags all target-derived content as untrusted data and lists
+  deterministic "actionable affordances"; a fault while building the prompt now
+  surfaces instead of being mislabeled as a recoverable model parse error.
 
 ### Security
 - Scope documentation states that a technical allowlist does not grant legal
@@ -37,6 +63,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   external plugin source must match a configured hash before import.
 
 ### Fixed
+- **Critical:** the autonomous planner crashed on *every* step because
+  `surface_affordances` queried a non-existent `pages.id` column (the `pages`
+  primary key is `url`), so agent runs executed zero actions and exhausted their
+  budget. The query now orders by `rowid`, and the planner no longer runs prompt
+  construction inside the parse-recovery `try`, so a bug like this surfaces loudly
+  instead of masquerading as a model parse error. Verified by the restored
+  `run_agent_selftest` (9/9 steps, 4 findings CONFIRMED).
+- `reauthenticate` could raise on a network/transport error during recovery and
+  crash the run it was trying to rescue; it now reports the failure instead.
 - `run_agent_benchmark.py` rejected the canonical loopback reference because it
   assumed each case path was `/{category}/...`; the fixture serves the `sqli`
   category under `/sql/...`. The runner now maps categories to fixture routes, so
