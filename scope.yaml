@@ -32,8 +32,11 @@ rules:
   allow_private_addresses: true  # this scope is explicitly for my loopback Nextcloud container
 
 # Accounts YOU own, used to prove cross-account bugs without touching real users.
+# Do NOT put real credentials here: this file is tracked in git. Keep usernames and
+# passwords in your (gitignored) agent.yaml / profile.json or the environment. The
+# notes below are placeholders only.
 test_accounts:
   - id: "A"
-    note: "attacker — bob / Bob!2026pass (should NOT see alice's data)"
+    note: "attacker account you own (should NOT see B's data)"
   - id: "B"
-    note: "victim — alice / Alice!2026pass (owns the ground-truth objects)"
+    note: "victim account you own (owns the ground-truth objects)"

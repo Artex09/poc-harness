@@ -10,6 +10,7 @@ A single entry point with subcommands, the way a real tool works:
     poch state      inspect an evidence/state.db (counts, findings, identities)
     poch oast       start a standalone out-of-band callback listener
     poch init       scaffold scope.yaml / agent.yaml / profile.json here
+    poch demo       run the offline end-to-end demo against the bundled mock
     poch selftest   run the offline self-tests
     poch version    show version + environment
 
@@ -661,6 +662,19 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def cmd_demo(args) -> int:
+    """Offline, self-contained end-to-end demo: drive the real agent loop against
+    the bundled vulnerable mock with a scripted brain. No live target, API key, or
+    model required. Resolves the packaged selftest script whether running from a
+    git checkout or an installed wheel (same path as `poch selftest`)."""
+    import subprocess
+    script = os.path.join(_selftest_dir(), "run_agent_selftest.py")
+    cmd = [sys.executable, script]
+    if args.tui:
+        cmd.append("--tui")
+    return subprocess.run(cmd).returncode
+
+
 def cmd_selftest(args) -> int:
     import subprocess
     suites = {
@@ -831,6 +845,16 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--confirm-authorization", action="store_true",
                      help="confirm you read the program policy and obtained authorization (required without prompts)")
     ini.set_defaults(func=cmd_init)
+
+    dm = sub.add_parser("demo", help="run the offline end-to-end demo against the bundled mock (no target/model)",
+                        description="Drive the real agent loop against the bundled vulnerable mock with a scripted "
+                                    "brain. Fully offline: no live target, API key, or model needed.")
+    dmg = dm.add_mutually_exclusive_group()
+    dmg.add_argument("--tui", dest="tui", action="store_true",
+                     help="show the live terminal dashboard (default)")
+    dmg.add_argument("--no-tui", dest="tui", action="store_false",
+                     help="use plain output instead of the live dashboard")
+    dm.set_defaults(func=cmd_demo, tui=True)
 
     dr = sub.add_parser("doctor", help="check environment + setup and suggest fixes")
     dr.set_defaults(func=cmd_doctor)

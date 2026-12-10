@@ -1,10 +1,10 @@
 # poc-harness — the polite AI bug-bounty hunter 🕵️
 
-**An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — engineered to minimize ban risk.**
+**An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — designed to reduce ban risk.**
 
 Most "AI hacking" tools are noisy scanners that hammer production, hallucinate
 findings, and get your HackerOne/Bugcrowd account suspended. poc-harness is the
-opposite: a scope-gated, mostly read-only, rate-limited agent that proves a vulnerability
+opposite: a scope-gated, non-destructive-by-default, rate-limited agent that proves a vulnerability
 the way a triager wants to see it — with the raw request/response — and stops.
 It is a careful tool, not a magic shield — read **[Limits & honest caveats](#limits--honest-caveats)** before you point it at anything.
 
@@ -30,7 +30,7 @@ It is a careful tool, not a magic shield — read **[Limits & honest caveats](#l
 ╰───────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-## Why it's built to minimize ban risk
+## Why it's built to reduce ban risk
 Bug hunters are rightly terrified of automated tools torching their reputation.
 No tool can *guarantee* you won't be banned — but every design decision here is
 aimed at reducing that risk:

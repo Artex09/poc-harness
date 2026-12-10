@@ -56,13 +56,27 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The planner prompt tags all target-derived content as untrusted data and lists
   deterministic "actionable affordances"; a fault while building the prompt now
   surfaces instead of being mislabeled as a recoverable model parse error.
+- Docs set expectations more carefully: the README headline no longer says
+  "minimize ban risk" or "mostly read-only" (now "reduce ban risk" and
+  "non-destructive by default", matching `SECURITY.md`), and the `SECURITY.md`
+  email-verification note is corrected to reflect that verification is now partly
+  automated via `verify_spec` + a real inbox provider (still offline/mock by default).
 
 ### Security
+- Removed real-looking test-account credentials from the tracked `scope.yaml`
+  (example passwords in `test_accounts` notes) and replaced them with placeholders,
+  plus an inline warning not to store credentials in this git-tracked file. Keep
+  credentials in the gitignored `agent.yaml`/`profile.json` or the environment.
 - Scope documentation states that a technical allowlist does not grant legal
   authorization. MCP tool definitions are pinned and checked again before calls;
   external plugin source must match a configured hash before import.
 
 ### Fixed
+- **CI `poch demo`:** the `demo` command (shipped in 0.3.0/0.4.0) had been dropped
+  from the CLI while the `package` CI job still invoked `poch demo --no-tui` as its
+  installed-package regression guard, failing the matrix. The command is restored
+  as a thin wrapper over the offline agent self-test (`run_agent_selftest.py`),
+  resolved from the installed package, so it also works from a clean wheel.
 - **Critical:** the autonomous planner crashed on *every* step because
   `surface_affordances` queried a non-existent `pages.id` column (the `pages`
   primary key is `url`), so agent runs executed zero actions and exhausted their
