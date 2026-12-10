@@ -107,12 +107,15 @@ secret-looking values before they are written to SQLite.
 
 ## Known limitations that affect safety/coverage
 
-- **Email verification is not automated.** `AccountManager.create` registers and
-  logs in, but does not click a confirmation link. `Mailbox.wait_for_link`
-  (mail.tm) exists but is **not** wired into the default account-creation flow,
-  and the offline `MockEmailProvider` is the default. A target that requires a
-  verified email will not be verified automatically — handle the link manually,
-  or extend your profile to call `wait_for_link`.
+- **Email verification is only partly automated.** When a `verify_spec` is set and
+  a real inbox provider is configured (`email_provider: local`, the Mailpit/MailHog-style
+  `LocalHttpInboxProvider`, or mail.tm), `AccountManager.create` polls the inbox for
+  the link/code and confirms it **through the scope guard**. But the default provider
+  is the offline `MockEmailProvider`, which receives no mail, so out of the box a
+  target that requires a verified email is **not** verified automatically — configure
+  a real inbox provider and a `verify_spec`, or handle the link manually. CAPTCHA and
+  MFA challenges are **detected and surfaced** as a `manual-action-required` state
+  (`_has_manual_challenge`), never bypassed.
 - **Cloud-brain data exposure** (above) is inherent to using a hosted model: the
   model must see target data to reason about it. Only the local brain avoids it.
 - **Browser third-party resources are blocked, not proxied.** The browser's
