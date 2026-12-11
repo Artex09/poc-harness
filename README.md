@@ -1,4 +1,4 @@
-# poc-harness — the polite AI bug-bounty hunter 🕵️
+# poc-harness — the polite AI bug-bounty hunter
 
 **An autonomous, black-box web pentest agent that confirms *real* bugs with evidence — designed to reduce ban risk.**
 
